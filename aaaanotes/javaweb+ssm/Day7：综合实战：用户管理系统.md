@@ -1,219 +1,188 @@
+# Day7：综合实战：用户管理系统
 
+> 主线：第 1 周收口 —— 把 Day1~6 的零件（HTTP、Servlet、Session/Filter、JSP/EL/JSTL、JDBC 连接池、MySQL 分页）焊成一个能跑的系统 → 上一篇 Day6：数据库基础 / 下一篇 Day8：Maven 进阶与项目分层架构
 
-## 项目目标
-
-整合 Day1-6 全部所学，完成一个 **Servlet + JSP + JDBC + MySQL** 的用户管理系统。
-
-**涉及知识点：**
-- HTTP 请求/响应（Day1）
-- Servlet 生命周期、请求响应（Day2）
-- 转发/重定向、Session、Filter（Day3）
-- JSP、EL、JSTL、MVC（Day4）
-- JDBC、PreparedStatement、连接池（Day5）
-- MySQL 建表、索引、分页查询（Day6）
+> 本篇解决：一条请求从浏览器表单出发，经 Filter → Servlet → Service → DAO → MySQL 再回到 JSP 的完整链路；每一层该写什么、绝不能写什么。
 
 ---
 
-## 一、需求分析
+## 一、需求与验收口径
 
 ### 1. 功能需求
 
-| 模块 | 功能 |
-|------|------|
-| 认证 | 登录、注销、登录拦截 |
-| 用户管理 | 列表（分页）、搜索、新增、编辑、删除、批量删除 |
-| 首页 | 欢迎信息、在线人数、统计 |
+| 模块 | 功能 | 一句话验收 |
+|---|---|---|
+| 认证 | 登录、注销 | 未登录访问任何业务页 → 302 到 `/login` |
+| 用户管理 | 列表（分页）、搜索、新增、编辑、删除、批量删除 | 见「十一、跑通与验收」13 条 |
+| 首页 | 欢迎信息、在线人数 | 两个浏览器各开会话，计数随之变化 |
 
-### 2. 非功能需求
+### 2. 非功能需求 → 落地手段
 
-- 统一 UTF-8 编码
-- 分层架构（Controller / Service / DAO / Entity）
-- 连接池管理数据库连接
-- 分页查询
-- 密码加密存储（MD5 + 盐）
-- 防 SQL 注入（PreparedStatement）
-- 防 XSS（JSTL escapeXml）
+| 要求 | 手段 | 落在哪一层 |
+|---|---|---|
+| 统一 UTF-8 | Filter 里统一 `setCharacterEncoding("UTF-8")` | Filter |
+| 分层 | `servlet` / `service` / `dao` / `entity` 四个包 | 全局 |
+| 连接复用 | HikariCP，池上限 10 | util |
+| 分页 | `COUNT(*)` + `LIMIT ? OFFSET ?` 两条 SQL | DAO |
+| 防 SQL 注入（injection） | 全量 `PreparedStatement` 占位符，不拼串 | DAO |
+| 防 XSS | `${}` 默认 HTML 转义 | JSP |
+| 密码不落明文 | 加盐摘要后入库 | Service |
 
 ### 3. 页面清单
 
 | 页面 | 路径 | 说明 |
-|------|------|------|
-| 登录页 | `/WEB-INF/views/login.jsp` | 用户名密码表单 |
-| 用户列表 | `/WEB-INF/views/user-list.jsp` | 分页、搜索、操作按钮 |
-| 用户表单 | `/WEB-INF/views/user-form.jsp` | 新增/编辑共用 |
-| 错误页 | `/WEB-INF/views/error.jsp` | 统一错误展示 |
+|---|---|---|
+| 登录 | `/WEB-INF/views/login.jsp` | 表单 POST 到 `/login` |
+| 列表 | `/WEB-INF/views/user-list.jsp` | 分页 + 搜索 + 批量操作 |
+| 表单 | `/WEB-INF/views/user-form.jsp` | 新增/编辑共用，靠 `empty user.id` 区分 |
+| 错误 | `/WEB-INF/views/error.jsp` | `isErrorPage="true"`，由 `web.xml` 兜底 |
+
+### 4. 接口清单（先约定 URL，再写代码）
+
+| 方法 | URL | 参数 | 动作 | 登录 |
+|---|---|---|---|---|
+| GET | `/login` | — | 转发登录页 | 放行 |
+| POST | `/login` | `username` `password` | 校验并建会话 | 放行 |
+| GET | `/logout` | — | `session.invalidate()` | 需登录 |
+| GET | `/users/list` | `page` `size` `keyword` `status` | 分页列表 | 需登录 |
+| GET | `/users/add` | — | 空表单 | 需登录 |
+| GET | `/users/edit` | `id` | 回填表单 | 需登录 |
+| POST | `/users/save` | 表单字段 | 新增（PRG） | 需登录 |
+| POST | `/users/update` | 表单字段 + `id` | 修改（PRG） | 需登录 |
+| GET | `/users/delete` | `id` | 删除（PRG） | 需登录 |
+| POST | `/users/batchDelete` | `ids` 多值 | 批量删除（PRG） | 需登录 |
+
+先把这张表定下来，后面每个 Servlet 方法都只是它的实现 —— 反过来"边写边想 URL"必然写出 `/userDelServlet?id=` 这种命名。
+
+> 视图一律放 `WEB-INF/` 下：浏览器无法直接请求 JSP，只能经 Servlet 转发（forward），从根上断掉"绕过 Controller 直接看数据"的路。
 
 ---
 
-## 二、项目结构
+## 二、表结构与工程骨架
 
+### 1. 建表
+
+```sql
+CREATE DATABASE IF NOT EXISTS user_mgmt
+    DEFAULT CHARACTER SET utf8mb4 DEFAULT COLLATE utf8mb4_unicode_ci;
+USE user_mgmt;
+
+CREATE TABLE `sys_user` (
+    `id`          BIGINT PRIMARY KEY AUTO_INCREMENT,
+    `username`    VARCHAR(50)  NOT NULL              COMMENT '登录名',
+    `password`    VARCHAR(64)  NOT NULL              COMMENT '摘要值，非明文',
+    `nickname`    VARCHAR(50),
+    `age`         INT,
+    `email`       VARCHAR(100),
+    `phone`       VARCHAR(20),
+    `status`      TINYINT DEFAULT 1                  COMMENT '1 正常 / 0 禁用',
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY `uk_username` (`username`),           -- 用户名唯一：并发下的最后一道锁
+    KEY `idx_create_time` (`create_time`)            -- 列表默认按时间/ID 排序
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户表';
+
+INSERT INTO sys_user (username, password, nickname, age, email, status)
+VALUES ('admin', 'e10adc3949ba59abbe56e057f20f883e', '管理员', 30, 'admin@example.com', 1);
 ```
+
+`uk_username` 不只是"提示友好"：`SELECT` 校验用户名是否存在在并发下必漏（两个请求同时查到"不存在"），真正兜底的是唯一索引，Service 捕获 `SQLIntegrityConstraintViolationException` 即可。批量测试数据用 `INSERT ... VALUES (...),(...)` 一次灌 20 条，不必手写。
+
+### 2. 工程结构
+
+```text
 user-management/
 ├── pom.xml
 └── src/main/
     ├── java/com/example/
-    │   ├── entity/
-    │   │   ├── User.java
-    │   │   └── PageResult.java
-    │   ├── dao/
-    │   │   └── UserDao.java
-    │   ├── service/
-    │   │   └── UserService.java
-    │   ├── servlet/
-    │   │   ├── LoginServlet.java
-    │   │   ├── LogoutServlet.java
-    │   │   └── UserServlet.java
-    │   ├── filter/
-    │   │   ├── EncodingFilter.java
-    │   │   └── AuthFilter.java
-    │   ├── listener/
-    │   │   └── OnlineCountListener.java
-    │   └── util/
-    │       ├── DBUtil.java
-    │       └── MD5Util.java
-    ├── resources/
-    │   └── db.properties
+    │   ├── entity/      User.java  PageResult.java
+    │   ├── dao/         UserDao.java                 # 只写 SQL
+    │   ├── service/     UserService.java             # 只写业务规则
+    │   ├── servlet/     LoginServlet  LogoutServlet  UserServlet
+    │   ├── filter/      EncodingFilter  AuthFilter
+    │   ├── listener/    OnlineCountListener
+    │   └── util/        DBUtil  MD5Util
+    ├── resources/db.properties
     └── webapp/
-        ├── WEB-INF/
-        │   ├── web.xml
-        │   └── views/
-        │       ├── login.jsp
-        │       ├── user-list.jsp
-        │       ├── user-form.jsp
-        │       └── error.jsp
-        ├── static/
-        │   └── css/
-        │       └── style.css
+        ├── WEB-INF/web.xml + views/*.jsp
+        ├── static/css/style.css
         └── index.jsp
 ```
 
----
+### 3. 依赖清单
 
-## 三、环境与依赖
-
-### 1. pom.xml
+| 依赖 | 坐标（GAV 简写） | scope | 为什么需要 |
+|---|---|---|---|
+| Servlet API | `jakarta.servlet:jakarta.servlet-api:6.0.0` | `provided` | Tomcat 10 自带，打进 war 反而冲突 |
+| JSP API | `jakarta.servlet.jsp:jakarta.servlet.jsp-api:3.1.0` | `provided` | 同上 |
+| JSTL API | `jakarta.servlet.jsp.jstl:jakarta.servlet.jsp.jstl-api:3.0.0` | `compile` | 容器不自带 |
+| JSTL 实现 | `org.glassfish.web:jakarta.servlet.jsp.jstl:3.0.1` | `compile` | 只有 API 会报标签解析失败 |
+| MySQL 驱动 | `com.mysql:mysql-connector-j:8.3.0` | `runtime` | 只在反射加载驱动时需要 |
+| 连接池 | `com.zaxxer:HikariCP:5.1.0` | `compile` | 会传递 `slf4j-api` |
+| 日志 | `org.slf4j:slf4j-simple:2.0.13` | `compile` | HikariCP 的日志后端 |
 
 ```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
-         http://maven.apache.org/xsd/maven-4.0.0.xsd">
-    <modelVersion>4.0.0</modelVersion>
+<packaging>war</packaging>
+<build>
+    <finalName>user-management</finalName>       <!-- 决定 WAR 名，即 context path -->
+    <plugins>
+        <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-war-plugin</artifactId>
+            <version>3.4.0</version>
+        </plugin>
+    </plugins>
+</build>
 
-    <groupId>com.example</groupId>
-    <artifactId>user-management</artifactId>
-    <version>1.0-SNAPSHOT</version>
-    <packaging>war</packaging>
+<dependencies>
+    <!-- 容器提供的两个 API：必须 provided，否则与 Tomcat 自带实现冲突 -->
+    <dependency>
+        <groupId>jakarta.servlet</groupId>
+        <artifactId>jakarta.servlet-api</artifactId>
+        <version>6.0.0</version>
+        <scope>provided</scope>
+    </dependency>
+    <dependency>
+        <groupId>jakarta.servlet.jsp</groupId>
+        <artifactId>jakarta.servlet.jsp-api</artifactId>
+        <version>3.1.0</version>
+        <scope>provided</scope>
+    </dependency>
 
-    <properties>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    </properties>
+    <!-- JSTL：容器不自带，API 与实现缺一不可 -->
+    <dependency>
+        <groupId>jakarta.servlet.jsp.jstl</groupId>
+        <artifactId>jakarta.servlet.jsp.jstl-api</artifactId>
+        <version>3.0.0</version>
+    </dependency>
+    <dependency>
+        <groupId>org.glassfish.web</groupId>
+        <artifactId>jakarta.servlet.jsp.jstl</artifactId>
+        <version>3.0.1</version>
+    </dependency>
 
-    <dependencies>
-        <!-- Servlet API -->
-        <dependency>
-            <groupId>jakarta.servlet</groupId>
-            <artifactId>jakarta.servlet-api</artifactId>
-            <version>6.0.0</version>
-            <scope>provided</scope>
-        </dependency>
-
-        <!-- JSP API -->
-        <dependency>
-            <groupId>jakarta.servlet.jsp</groupId>
-            <artifactId>jakarta.servlet.jsp-api</artifactId>
-            <version>3.1.0</version>
-            <scope>provided</scope>
-        </dependency>
-
-        <!-- JSTL -->
-        <dependency>
-            <groupId>jakarta.servlet.jsp.jstl</groupId>
-            <artifactId>jakarta.servlet.jsp.jstl-api</artifactId>
-            <version>3.0.0</version>
-        </dependency>
-        <dependency>
-            <groupId>org.glassfish.web</groupId>
-            <artifactId>jakarta.servlet.jsp.jstl</artifactId>
-            <version>3.0.1</version>
-        </dependency>
-
-        <!-- MySQL 驱动 -->
-        <dependency>
-            <groupId>com.mysql</groupId>
-            <artifactId>mysql-connector-j</artifactId>
-            <version>8.3.0</version>
-        </dependency>
-
-        <!-- HikariCP 连接池 -->
-        <dependency>
-            <groupId>com.zaxxer</groupId>
-            <artifactId>HikariCP</artifactId>
-            <version>5.1.0</version>
-        </dependency>
-
-        <!-- 日志 -->
-        <dependency>
-            <groupId>org.slf4j</groupId>
-            <artifactId>slf4j-simple</artifactId>
-            <version>2.0.13</version>
-        </dependency>
-    </dependencies>
-
-    <build>
-        <finalName>user-management</finalName>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-war-plugin</artifactId>
-                <version>3.4.0</version>
-            </plugin>
-        </plugins>
-    </build>
-</project>
+    <dependency>
+        <groupId>com.mysql</groupId>
+        <artifactId>mysql-connector-j</artifactId>
+        <version>8.3.0</version>
+        <scope>runtime</scope>
+    </dependency>
+    <dependency>
+        <groupId>com.zaxxer</groupId>
+        <artifactId>HikariCP</artifactId>
+        <version>5.1.0</version>
+    </dependency>
+    <dependency>
+        <groupId>org.slf4j</groupId>
+        <artifactId>slf4j-simple</artifactId>
+        <version>2.0.13</version>
+    </dependency>
+</dependencies>
 ```
 
-### 2. 数据库建表
+JSTL 的 `groupId` 从 Jakarta EE 9 起有变（`jakarta.servlet.jsp.jstl`），网上大量文章的 `javax.servlet:jstl:1.2` 或 `org.glassfish.web:jakarta.servlet.jsp.jstl:2.0.0` 在 Tomcat 10 上会报 `jakarta.servlet.jsp.JspTagException` 或标签不解析。
 
-```sql
-CREATE DATABASE IF NOT EXISTS user_mgmt
-    DEFAULT CHARACTER SET utf8mb4
-    DEFAULT COLLATE utf8mb4_unicode_ci;
-USE user_mgmt;
-
-CREATE TABLE `sys_user` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键',
-    `username` VARCHAR(50) NOT NULL COMMENT '用户名',
-    `password` VARCHAR(64) NOT NULL COMMENT '密码（MD5加盐）',
-    `nickname` VARCHAR(50) COMMENT '昵称',
-    `age` INT COMMENT '年龄',
-    `email` VARCHAR(100) COMMENT '邮箱',
-    `phone` VARCHAR(20) COMMENT '手机号',
-    `status` TINYINT DEFAULT 1 COMMENT '状态：1正常 0禁用',
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_username` (`username`),
-    KEY `idx_nickname` (`nickname`),
-    KEY `idx_create_time` (`create_time`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统用户表';
-
--- 初始化管理员（密码 123456，MD5 加盐后为固定值）
-INSERT INTO sys_user (username, password, nickname, age, email, status)
-VALUES ('admin', 'e10adc3949ba59abbe56e057f20f883e', '管理员', 30, 'admin@example.com', 1);
-
--- 批量测试数据
-INSERT INTO sys_user (username, password, nickname, age, email) VALUES
-('user01', 'e10adc3949ba59abbe56e057f20f883e', '张三', 25, 'user01@example.com'),
-('user02', 'e10adc3949ba59abbe56e057f20f883e', '李四', 28, 'user02@example.com'),
-('user03', 'e10adc3949ba59abbe56e057f20f883e', '王五', 32, 'user03@example.com'),
-('user04', 'e10adc3949ba59abbe56e057f20f883e', '赵六', 22, 'user04@example.com'),
-('user05', 'e10adc3949ba59abbe56e057f20f883e', '钱七', 35, 'user05@example.com');
-```
-
-### 3. db.properties
+### 4. db.properties
 
 ```properties
 jdbc.driver=com.mysql.cj.jdbc.Driver
@@ -224,780 +193,457 @@ jdbc.maxPoolSize=10
 jdbc.minIdle=5
 ```
 
+放 `src/main/resources` 才会进 `WEB-INF/classes`，`getClassLoader().getResourceAsStream("db.properties")` 才找得到。
+
+---
+
+## 三、一条请求的完整链路
+
+```text
+GET /users?page=2&keyword=zh
+  └─ Tomcat                  解析 socket → HttpServletRequest
+  └─ EncodingFilter (/*)     setCharacterEncoding
+  └─ AuthFilter    (/*)      session 里有 loginUser？
+  └─ UserServlet  /users/*   pathInfo=/list → list(req,resp)
+       └─ UserService.findByPage(keyword,status,page,size)   边界修正
+            └─ UserDao.findByPage(...)       拼动态 WHERE + LIMIT
+            └─ UserDao.countByCondition(...)  COUNT(*)
+            └─ new PageResult(list,total,page,size)  算总页数
+       └─ req.setAttribute("pageResult",…) → forward user-list.jsp
+  └─ JSP                     JSTL 循环输出表格 → HTML → 响应
+```
+
+| 层 | 该做 | 绝不该做 |
+|---|---|---|
+| Servlet | 取参、校验、调 Service、选视图、决定 redirect 还是 forward | 拼 SQL、写业务规则 |
+| Service | 业务规则、边界修正、多 DAO 组合、加解密、事务 | 碰 `HttpServletRequest` |
+| DAO | SQL、`ResultSet` → 对象 | 判断"用户是否存在"这类业务问题 |
+| Entity | 承载字段 | 放业务方法 |
+
 ---
 
 ## 四、工具类
 
-### 1. DBUtil.java
+### 1. DBUtil：静态块建池
 
 ```java
-package com.example.util;
-
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
-
-import java.io.IOException;
-import java.io.InputStream;
-import java.sql.Connection;
-import java.sql.SQLException;
-import java.util.Properties;
-
 public class DBUtil {
+    private static final HikariDataSource DATA_SOURCE;
 
-    private static HikariDataSource dataSource;
-
-    static {
+    static {                                     // 类加载执行一次，全应用共用一个池
         try (InputStream is = DBUtil.class.getClassLoader()
                 .getResourceAsStream("db.properties")) {
-            if (is == null) {
-                throw new IOException("找不到 db.properties");
-            }
-            Properties props = new Properties();
-            props.load(is);
-
-            HikariConfig config = new HikariConfig();
-            config.setDriverClassName(props.getProperty("jdbc.driver"));
-            config.setJdbcUrl(props.getProperty("jdbc.url"));
-            config.setUsername(props.getProperty("jdbc.username"));
-            config.setPassword(props.getProperty("jdbc.password"));
-            config.setMaximumPoolSize(
-                    Integer.parseInt(props.getProperty("jdbc.maxPoolSize", "10")));
-            config.setMinimumIdle(
-                    Integer.parseInt(props.getProperty("jdbc.minIdle", "5")));
-            config.setConnectionTimeout(30000);
-            config.setIdleTimeout(600000);
-            config.setMaxLifetime(1800000);
-            config.setPoolName("UserMgmtPool");
-
-            dataSource = new HikariDataSource(config);
-            System.out.println("数据库连接池初始化完成");
-        } catch (IOException e) {
-            throw new ExceptionInInitializerError("加载数据库配置失败：" + e.getMessage());
+            Properties p = new Properties();
+            p.load(is);
+            HikariConfig c = new HikariConfig();
+            c.setJdbcUrl(p.getProperty("jdbc.url"));
+            c.setUsername(p.getProperty("jdbc.username"));
+            c.setPassword(p.getProperty("jdbc.password"));
+            c.setMaximumPoolSize(Integer.parseInt(p.getProperty("jdbc.maxPoolSize", "10")));
+            c.setConnectionTimeout(3000);        // 拿不到连接最多等 3s，快速失败
+            c.setMaxLifetime(1800000);           // 要小于 MySQL wait_timeout（默认 8h）
+            DATA_SOURCE = new HikariDataSource(c);
+        } catch (Exception e) {
+            throw new ExceptionInInitializerError("初始化连接池失败: " + e.getMessage());
         }
     }
 
     public static Connection getConnection() throws SQLException {
-        return dataSource.getConnection();
-    }
-
-    public static void close() {
-        if (dataSource != null && !dataSource.isClosed()) {
-            dataSource.close();
-        }
+        return DATA_SOURCE.getConnection();      // 借出的是代理对象，close() 是归还
     }
 }
 ```
 
-### 2. MD5Util.java
+两个细节：`getConnection()` 拿到的 `Connection` 必须 `close()`（归还池），所以 DAO 一律 `try (Connection c = …)`；`connectionTimeout` 别用默认 30s，压测时会让 Tomcat 线程全堆在这。
+
+### 2. MD5Util
 
 ```java
-package com.example.util;
-
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-
-public class MD5Util {
-
-    private static final String SALT = "user_mgmt_2024";
-
-    public static String encrypt(String password) {
-        try {
-            String withSalt = password + SALT;
-            MessageDigest md = MessageDigest.getInstance("MD5");
-            byte[] bytes = md.digest(withSalt.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            for (byte b : bytes) {
-                sb.append(String.format("%02x", b));
-            }
-            return sb.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new RuntimeException("MD5 加密失败", e);
-        }
-    }
-
-    public static boolean matches(String rawPassword, String encrypted) {
-        return encrypt(rawPassword).equals(encrypted);
-    }
-
-    public static void main(String[] args) {
-        // 验证：123456 加盐后的值
-        System.out.println(encrypt("123456"));
-    }
+private static final String SALT = "user_mgmt_2024";
+public static String encrypt(String raw) {
+    MessageDigest md = MessageDigest.getInstance("MD5");
+    byte[] bytes = md.digest((raw + SALT).getBytes(StandardCharsets.UTF_8));
+    StringBuilder sb = new StringBuilder();
+    for (byte b : bytes) sb.append(String.format("%02x", b));
+    return sb.toString();                        // 32 位小写十六进制
 }
 ```
-
-> ⚠️ 实际生产应使用 **BCrypt** 或 **PBKDF2**，MD5 已不安全，仅用于教学演示。
 
 ---
 
-## 五、实体类
+## 五、实体与分页
 
-### 1. User.java
+### 1. User
 
 ```java
-package com.example.entity;
-
-import java.time.LocalDateTime;
-
-public class User {
-    private Long id;
-    private String username;
-    private String password;
-    private String nickname;
-    private Integer age;
-    private String email;
-    private String phone;
-    private Integer status;
-    private LocalDateTime createTime;
-    private LocalDateTime updateTime;
-
-    public User() {}
-
-    public User(String username, String nickname, Integer age, String email) {
-        this.username = username;
-        this.nickname = nickname;
-        this.age = age;
-        this.email = email;
-    }
-
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
-    public String getUsername() { return username; }
-    public void setUsername(String username) { this.username = username; }
-    public String getPassword() { return password; }
-    public void setPassword(String password) { this.password = password; }
-    public String getNickname() { return nickname; }
-    public void setNickname(String nickname) { this.nickname = nickname; }
-    public Integer getAge() { return age; }
-    public void setAge(Integer age) { this.age = age; }
-    public String getEmail() { return email; }
-    public void setEmail(String email) { this.email = email; }
-    public String getPhone() { return phone; }
-    public void setPhone(String phone) { this.phone = phone; }
-    public Integer getStatus() { return status; }
-    public void setStatus(Integer status) { this.status = status; }
-    public LocalDateTime getCreateTime() { return createTime; }
-    public void setCreateTime(LocalDateTime createTime) { this.createTime = createTime; }
-    public LocalDateTime getUpdateTime() { return updateTime; }
-    public void setUpdateTime(LocalDateTime updateTime) { this.updateTime = updateTime; }
-
-    @Override
-    public String toString() {
-        return "User{id=" + id + ", username='" + username + "', nickname='" + nickname
-                + "', age=" + age + ", email='" + email + "', status=" + status + "}";
-    }
+public class User {                              // 对应 sys_user
+    private Long id; private String username; private String password;
+    private String nickname; private Integer age; private String email;
+    private String phone; private Integer status;
+    private LocalDateTime createTime; private LocalDateTime updateTime;
+    // 省略 getter/setter/构造器
 }
 ```
 
-### 2. PageResult.java（分页结果封装）
+### 2. PageResult
 
 ```java
-package com.example.entity;
-
-import java.util.List;
-
 public class PageResult<T> {
-    private List<T> list;
-    private long total;
-    private int page;
-    private int size;
-    private int totalPages;
+    private final List<T> list; private final long total;
+    private final int page; private final int size; private final int totalPages;
 
     public PageResult(List<T> list, long total, int page, int size) {
-        this.list = list;
-        this.total = total;
-        this.page = page;
-        this.size = size;
+        this.list = list; this.total = total; this.page = page; this.size = size;
         this.totalPages = (int) Math.ceil((double) total / size);
     }
-
-    public List<T> getList() { return list; }
-    public long getTotal() { return total; }
-    public int getPage() { return page; }
-    public int getSize() { return size; }
-    public int getTotalPages() { return totalPages; }
-
     public boolean isHasPrev() { return page > 1; }
     public boolean isHasNext() { return page < totalPages; }
-    public int getPrevPage() { return Math.max(1, page - 1); }
-    public int getNextPage() { return Math.min(totalPages, page + 1); }
+    public int getPrevPage()   { return Math.max(1, page - 1); }
+    public int getNextPage()   { return Math.min(totalPages, page + 1); }
+
+    /** 页码窗口：当前页前后各 2 页，避免 500 页时渲染 500 个链接 */
+    public List<Integer> getPageNumbers() {
+        int start = Math.max(1, page - 2);
+        int end   = Math.min(Math.max(totalPages, 1), start + 4);
+        List<Integer> nums = new ArrayList<>();
+        for (int i = start; i <= end; i++) nums.add(i);
+        return nums;
+    }
 }
 ```
+
+`getPageNumbers()` 里 `Math.max(totalPages, 1)` 是为了 `totalPages = 0` 时窗口不空转；`start` 先算再回推 `end`，保证最后一页时窗口仍然有 5 个数字，而不是只剩 1 个。
+
+> **💡 深挖：分页的边界值比公式更容易错**
+> `totalPages = ceil(total / size)` 藏着两个坑：①`total = 0` 时 `totalPages = 0`，`getNextPage()` 返回 `min(0, page+1)`，JSP 渲染出的"下一页"就是 `page=0` 的非法链接；②`page` 超范围（用户手改 URL 成 `page=999`，或删光了最后一页的数据）时 SQL 返回空列表，但 `total` 仍大于 0，页面同时显示"暂无数据"和"共 100 条"，看着像 bug。
+> 正确顺序是**先 count 再定 page**：`totalPages = max(1, ceil(total/size)); page = min(max(1,page), totalPages)`，然后才查列表；`total = 0` 时强制 `page = 1`。总页数只能由 count 结果驱动，不能拿"当前页有几条数据"反推。
 
 ---
 
 ## 六、DAO 层
 
-### UserDao.java
+### 1. 动态条件 + 分页（唯一需要展开的方法）
 
 ```java
-package com.example.dao;
-
-import com.example.entity.User;
-import com.example.util.DBUtil;
-
-import java.sql.*;
-import java.util.ArrayList;
-import java.util.List;
-
-public class UserDao {
-
-    // ============ 认证 ============
-
-    public User findByUsername(String username) throws SQLException {
-        String sql = "SELECT * FROM sys_user WHERE username = ?";
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, username);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return mapRow(rs);
-            }
-        }
-        return null;
+public List<User> findByPage(String keyword, Integer status, int page, int size)
+        throws SQLException {
+    StringBuilder sql = new StringBuilder("SELECT * FROM sys_user WHERE 1=1");
+    List<Object> params = new ArrayList<>();
+    if (keyword != null && !keyword.isBlank()) {
+        sql.append(" AND (username LIKE ? OR nickname LIKE ? OR email LIKE ?)");
+        String like = "%" + keyword.trim() + "%";
+        params.add(like); params.add(like); params.add(like);
     }
+    if (status != null) { sql.append(" AND status = ?"); params.add(status); }
+    sql.append(" ORDER BY id DESC LIMIT ? OFFSET ?");
+    params.add(size); params.add((page - 1) * size);
 
-    // ============ 查询 ============
-
-    public User findById(Long id) throws SQLException {
-        String sql = "SELECT * FROM sys_user WHERE id = ?";
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, id);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return mapRow(rs);
-            }
-        }
-        return null;
-    }
-
-    public List<User> findByPage(String keyword, Integer status, int page, int size)
-            throws SQLException {
-        StringBuilder sql = new StringBuilder("SELECT * FROM sys_user WHERE 1=1");
-        List<Object> params = new ArrayList<>();
-
-        if (keyword != null && !keyword.trim().isEmpty()) {
-            sql.append(" AND (username LIKE ? OR nickname LIKE ? OR email LIKE ?)");
-            String like = "%" + keyword.trim() + "%";
-            params.add(like);
-            params.add(like);
-            params.add(like);
-        }
-        if (status != null) {
-            sql.append(" AND status = ?");
-            params.add(status);
-        }
-        sql.append(" ORDER BY id DESC LIMIT ? OFFSET ?");
-        params.add(size);
-        params.add((page - 1) * size);
-
-        List<User> list = new ArrayList<>();
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-            for (int i = 0; i < params.size(); i++) {
-                ps.setObject(i + 1, params.get(i));
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) list.add(mapRow(rs));
-            }
-        }
-        return list;
-    }
-
-    public long countByCondition(String keyword, Integer status) throws SQLException {
-        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM sys_user WHERE 1=1");
-        List<Object> params = new ArrayList<>();
-
-        if (keyword != null && !keyword.trim().isEmpty()) {
-            sql.append(" AND (username LIKE ? OR nickname LIKE ? OR email LIKE ?)");
-            String like = "%" + keyword.trim() + "%";
-            params.add(like);
-            params.add(like);
-            params.add(like);
-        }
-        if (status != null) {
-            sql.append(" AND status = ?");
-            params.add(status);
-        }
-
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-            for (int i = 0; i < params.size(); i++) {
-                ps.setObject(i + 1, params.get(i));
-            }
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return rs.getLong(1);
-            }
-        }
-        return 0;
-    }
-
-    public boolean existsUsername(String username, Long excludeId) throws SQLException {
-        String sql = "SELECT COUNT(*) FROM sys_user WHERE username = ?"
-                + (excludeId != null ? " AND id != ?" : "");
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, username);
-            if (excludeId != null) ps.setLong(2, excludeId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return rs.getLong(1) > 0;
-            }
-        }
-        return false;
-    }
-
-    // ============ 增删改 ============
-
-    public Long insert(User user) throws SQLException {
-        String sql = "INSERT INTO sys_user(username, password, nickname, age, email, phone, status) "
-                + "VALUES(?, ?, ?, ?, ?, ?, ?)";
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
-            ps.setString(1, user.getUsername());
-            ps.setString(2, user.getPassword());
-            ps.setString(3, user.getNickname());
-            ps.setObject(4, user.getAge());
-            ps.setString(5, user.getEmail());
-            ps.setString(6, user.getPhone());
-            ps.setInt(7, user.getStatus() == null ? 1 : user.getStatus());
-
-            int rows = ps.executeUpdate();
-            if (rows > 0) {
-                try (ResultSet keys = ps.getGeneratedKeys()) {
-                    if (keys.next()) return keys.getLong(1);
-                }
-            }
-        }
-        return null;
-    }
-
-    public int update(User user) throws SQLException {
-        String sql = "UPDATE sys_user SET nickname = ?, age = ?, email = ?, phone = ?, status = ? "
-                + "WHERE id = ?";
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, user.getNickname());
-            ps.setObject(2, user.getAge());
-            ps.setString(3, user.getEmail());
-            ps.setString(4, user.getPhone());
-            ps.setInt(5, user.getStatus() == null ? 1 : user.getStatus());
-            ps.setLong(6, user.getId());
-            return ps.executeUpdate();
+    List<User> list = new ArrayList<>();
+    try (Connection conn = DBUtil.getConnection();
+         PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+        for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) list.add(mapRow(rs));
         }
     }
+    return list;
+}
+```
 
-    public int deleteById(Long id) throws SQLException {
-        String sql = "DELETE FROM sys_user WHERE id = ?";
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, id);
-            return ps.executeUpdate();
+`WHERE 1=1` 是拼接时代价最小的写法；条件与参数**必须同步 append**，这是手写动态 SQL 唯一的自检点（条件多一个 `?`、参数少一个值，报 `No value specified for parameter 3`）。
+
+### 2. count 与 insert：分页的另一半、主键回填
+
+```java
+public long countByCondition(String keyword, Integer status) throws SQLException {
+    StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM sys_user WHERE 1=1");
+    List<Object> params = new ArrayList<>();
+    // ← 条件部分必须与 findByPage 逐字一致，只有 SELECT 子句不同
+    if (keyword != null && !keyword.isBlank()) {
+        sql.append(" AND (username LIKE ? OR nickname LIKE ? OR email LIKE ?)");
+        String like = "%" + keyword.trim() + "%";
+        params.add(like); params.add(like); params.add(like);
+    }
+    if (status != null) { sql.append(" AND status = ?"); params.add(status); }
+    try (Connection conn = DBUtil.getConnection();
+         PreparedStatement ps = conn.prepareStatement(sql.toString())) {
+        for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+        try (ResultSet rs = ps.executeQuery()) {
+            return rs.next() ? rs.getLong(1) : 0L;
         }
     }
+}
 
-    public int deleteBatch(List<Long> ids) throws SQLException {
-        if (ids == null || ids.isEmpty()) return 0;
-        StringBuilder sql = new StringBuilder("DELETE FROM sys_user WHERE id IN (");
-        for (int i = 0; i < ids.size(); i++) {
-            sql.append(i == 0 ? "?" : ",?");
+public Long insert(User user) throws SQLException {
+    String sql = "INSERT INTO sys_user(username,password,nickname,age,email,phone,status) "
+               + "VALUES (?,?,?,?,?,?,?)";
+    try (Connection conn = DBUtil.getConnection();
+         PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+        // ... 逐个 setXxx
+        ps.executeUpdate();
+        try (ResultSet keys = ps.getGeneratedKeys()) {
+            return keys.next() ? keys.getLong(1) : null;   // 回填自增主键
         }
-        sql.append(")");
-
-        try (Connection conn = DBUtil.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-            for (int i = 0; i < ids.size(); i++) {
-                ps.setLong(i + 1, ids.get(i));
-            }
-            return ps.executeUpdate();
-        }
-    }
-
-    // ============ 结果映射 ============
-
-    private User mapRow(ResultSet rs) throws SQLException {
-        User u = new User();
-        u.setId(rs.getLong("id"));
-        u.setUsername(rs.getString("username"));
-        u.setPassword(rs.getString("password"));
-        u.setNickname(rs.getString("nickname"));
-        u.setAge((Integer) rs.getObject("age"));
-        u.setEmail(rs.getString("email"));
-        u.setPhone(rs.getString("phone"));
-        u.setStatus(rs.getInt("status"));
-        Timestamp ct = rs.getTimestamp("create_time");
-        if (ct != null) u.setCreateTime(ct.toLocalDateTime());
-        Timestamp ut = rs.getTimestamp("update_time");
-        if (ut != null) u.setUpdateTime(ut.toLocalDateTime());
-        return u;
     }
 }
 ```
+
+`count` 与 `findByPage` 的条件部分**必须一起改**：只给列表加了个筛选、忘了给 count 加，表现是"第 2 页之后点不动/列表只显示首页的 10 条但总页数写着 1 页"。这是分页功能最典型的半成品 bug。`getGeneratedKeys()` 在不返回主键的驱动上直接返回空 `ResultSet`，别 `.next()` 不判空。
+
+### 3. 其余方法（各一句话）
+
+| 方法 | 要点 |
+|---|---|
+| `countByCondition(keyword, status)` | 与上面字对字一致的 WHERE，只换 `SELECT COUNT(*)` |
+| `insert(User)` | `prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)`，再 `getGeneratedKeys()` 回填自增主键 |
+| `findById` / `findByUsername` | 无结果返回 `null`，不要抛异常也不要返回空对象 |
+| `existsUsername(username, excludeId)` | 编辑时排除自身：`AND id != ?` |
+| `update(User)` | 不含 `username`、`password`（用户名不可改，改密走独立入口） |
+| `deleteById` / `deleteBatch(ids)` | 批量用 `IN (?,?,?)` 占位符拼接，**不能**把 ID 拼进 SQL |
+| `mapRow(ResultSet)` | 手写列名映射；`Timestamp` 判空后再 `toLocalDateTime()` |
 
 ---
 
 ## 七、Service 层
 
-### UserService.java
+### 1. 登录
 
 ```java
-package com.example.service;
-
-import com.example.dao.UserDao;
-import com.example.entity.PageResult;
-import com.example.entity.User;
-import com.example.util.MD5Util;
-
-import java.sql.SQLException;
-import java.util.List;
-
-public class UserService {
-
-    private final UserDao userDao = new UserDao();
-
-    // ============ 认证 ============
-
-    /**
-     * 登录校验
-     * @return 成功返回 User，失败返回 null
-     */
-    public User login(String username, String password) throws SQLException {
-        User user = userDao.findByUsername(username);
-        if (user == null) return null;
-        if (user.getStatus() != null && user.getStatus() == 0) {
-            throw new RuntimeException("账号已被禁用");
-        }
-        if (!MD5Util.matches(password, user.getPassword())) {
-            return null;
-        }
-        return user;
+public User login(String username, String password) throws SQLException {
+    User user = userDao.findByUsername(username);
+    if (user == null) return null;                       // 不区分"用户不存在/密码错"
+    if (user.getStatus() != null && user.getStatus() == 0) {
+        throw new BusinessException("账号已被禁用");
     }
+    return MD5Util.matches(password, user.getPassword()) ? user : null;
+}
+```
 
-    // ============ 查询 ============
+"不区分用户名错还是密码错"是有意的：区分开等于免费送攻击者一个用户名枚举接口。
 
-    public User findById(Long id) throws SQLException {
-        return userDao.findById(id);
+### 2. 新增（校验 + 加密都在这里）
+
+```java
+public void save(User user) throws SQLException {
+    if (user.getPassword() == null || user.getPassword().length() < 6) {
+        throw new BusinessException("密码至少 6 位");
     }
-
-    public PageResult<User> findByPage(String keyword, Integer status, int page, int size)
-            throws SQLException {
-        if (page < 1) page = 1;
-        if (size < 1) size = 10;
-
-        List<User> list = userDao.findByPage(keyword, status, page, size);
-        long total = userDao.countByCondition(keyword, status);
-        return new PageResult<>(list, total, page, size);
+    if (userDao.existsUsername(user.getUsername(), null)) {
+        throw new BusinessException("用户名已存在");       // 快速失败，唯一索引兜底
     }
+    user.setPassword(MD5Util.encrypt(user.getPassword())); // 明文只活到这一行
+    userDao.insert(user);
+}
+```
 
-    // ============ 增删改 ============
+### 3. 事务边界在哪
 
-    public void save(User user) throws SQLException {
-        // 校验用户名唯一
-        if (userDao.existsUsername(user.getUsername(), null)) {
-            throw new RuntimeException("用户名已存在");
-        }
-        // 密码加密
-        if (user.getPassword() == null || user.getPassword().isEmpty()) {
-            throw new RuntimeException("密码不能为空");
-        }
-        user.setPassword(MD5Util.encrypt(user.getPassword()));
-        userDao.insert(user);
-    }
+这套手写 JDBC 版本里每个 DAO 方法各自 `getConnection()`，**没有事务** —— `deleteBatch` 删一半失败就是真删了一半。要加事务只有一条路：把 `Connection` 用 `ThreadLocal` 绑到当前线程，Service 开头 `setAutoCommit(false)`、结尾 `commit()`、异常 `rollback()`，DAO 改为取那个共享连接。这正是 Day13 让 `@Transactional` 自动完成的事，**边界永远是 Service 方法**，既不是 DAO 也不是 Servlet。
 
-    public void update(User user) throws SQLException {
-        User exist = userDao.findById(user.getId());
-        if (exist == null) {
-            throw new RuntimeException("用户不存在");
-        }
-        // 用户名不可修改（简单处理）
-        userDao.update(user);
-    }
+手写一版的最小形态（理解了它，`@Transactional` 就不再是黑盒）：
 
-    public void delete(Long id) throws SQLException {
-        User user = userDao.findById(id);
-        if (user == null) {
-            throw new RuntimeException("用户不存在");
-        }
-        if ("admin".equals(user.getUsername())) {
-            throw new RuntimeException("管理员账号不可删除");
-        }
-        userDao.deleteById(id);
-    }
+```java
+// DBUtil 增加两个方法：一个线程一次业务调用共用一个连接
+private static final ThreadLocal<Connection> HOLDER = new ThreadLocal<>();
 
-    public int deleteBatch(List<Long> ids) throws SQLException {
-        if (ids == null || ids.isEmpty()) return 0;
-        // 过滤 admin
-        User admin = userDao.findByUsername("admin");
-        if (admin != null) {
-            ids.removeIf(id -> id.equals(admin.getId()));
-        }
-        return userDao.deleteBatch(ids);
+public static Connection currentConnection() throws SQLException {
+    Connection conn = HOLDER.get();
+    return conn != null ? conn : getConnection();   // 无事务时仍走池
+}
+
+// Service 里唯一需要事务的地方：批量删除
+public int deleteBatch(Long[] ids) throws SQLException {
+    Connection conn = DBUtil.getConnection();
+    try {
+        conn.setAutoCommit(false);                  // 开事务
+        HOLDER.set(conn);                           // 绑到线程，DAO 才拿得到
+        int n = userDao.deleteBatch(ids);
+        conn.commit();
+        return n;
+    } catch (SQLException | RuntimeException e) {
+        conn.rollback();                            // 失败整体回滚
+        throw e;
+    } finally {
+        HOLDER.remove();                            // 必须清，线程池会复用线程
+        conn.setAutoCommit(true);
+        conn.close();                               // 归还池
     }
 }
 ```
+
+`HOLDER.remove()` 漏写的后果非常隐蔽：Tomcat 的线程是复用的，下一个请求会拿到上一个请求残留的、已关闭的连接。DAO 里的 `deleteBatch` 也只是一句 `DELETE FROM sys_user WHERE id IN (?,?)`，改从 `DBUtil.currentConnection()` 取连接。
+
+> **💡 深挖：密码存 MD5 为什么不够**
+> 三个独立问题叠加：①MD5 的设计目标是快，单卡每秒可算百亿级候选，字典 + 规则爆破在分钟级；②不加盐时相同密码摘要相同，彩虹表（rainbow table，预算好的明文→摘要大表）可直接反查，`123456` 一秒出结果；③本项目的盐是**全局常量**，等于所有用户共用一把盐，攻击者只针对这一个盐重建表，效果与不加盐一样。
+> 正确姿势是每用户独立随机盐 + 慢哈希。BCrypt 把算法、代价因子、盐全部编进结果串：`$2a$10$N9qo8uLOickgx2ZMRZoMye…`，校验时函数自己从串里取盐，不需要另存字段。代价因子 10 单次约 100ms —— 登录慢 100ms 用户无感，爆破成本却放大几万倍。
+> ```java
+> String hash = BCrypt.hashpw(rawPassword, BCrypt.gensalt(10));  // 入库，字段直接给 VARCHAR(100)
+> boolean ok  = BCrypt.checkpw(rawPassword, storedHash);          // 校验
+> ```
 
 ---
 
 ## 八、Filter 与 Listener
 
-### 1. EncodingFilter.java
+### 1. EncodingFilter（必须最先执行）
 
 ```java
-package com.example.filter;
-
-import jakarta.servlet.*;
-import jakarta.servlet.annotation.WebFilter;
-import java.io.IOException;
-
 @WebFilter("/*")
 public class EncodingFilter implements Filter {
-    @Override
     public void doFilter(ServletRequest req, ServletResponse resp, FilterChain chain)
             throws IOException, ServletException {
-        req.setCharacterEncoding("UTF-8");
-        resp.setCharacterEncoding("UTF-8");
+        req.setCharacterEncoding("UTF-8");    // 只管请求体，必须在第一次 getParameter 之前
+        resp.setCharacterEncoding("UTF-8");   // 只管响应体
         chain.doFilter(req, resp);
     }
 }
 ```
 
-### 2. AuthFilter.java
+**Filter 的执行顺序 = `web.xml` 里 `<filter-mapping>` 的声明顺序**，与 `<filter>` 的顺序无关；全用 `@WebFilter` 注释时顺序由容器决定（Tomcat 按类名字母序），所以有先后要求就别用注解：
+
+```xml
+<!-- 编码必须在最前，否则 AuthFilter 里读参数已经用默认字符集解过了 -->
+<filter-mapping><filter-name>encodingFilter</filter-name><url-pattern>/*</url-pattern></filter-mapping>
+<filter-mapping><filter-name>authFilter</filter-name><url-pattern>/*</url-pattern></filter-mapping>
+```
+
+反过来，`@WebFilter` 与 `web.xml` 混用时，注释声明的 Filter 会被容器再注册一遍 —— 同一个类跑两次，日志里能看到两行 `skip=`。
+
+### 2. AuthFilter
 
 ```java
-package com.example.filter;
-
-import jakarta.servlet.*;
-import jakarta.servlet.annotation.WebFilter;
-import jakarta.servlet.http.*;
-import java.io.IOException;
-import java.util.Set;
-
 @WebFilter("/*")
 public class AuthFilter implements Filter {
 
-    // 白名单：不需要登录
-    private static final Set<String> WHITE_LIST = Set.of(
-            "/", "/index.jsp", "/login", "/logout",
-            "/static", "/favicon.ico"
-    );
+    private static final Set<String> EXACT = Set.of("/", "/index.jsp", "/login", "/favicon.ico");
+    private static final List<String> PREFIX = List.of("/static/", "/css/", "/js/");
 
-    @Override
     public void doFilter(ServletRequest req, ServletResponse resp, FilterChain chain)
             throws IOException, ServletException {
         HttpServletRequest request = (HttpServletRequest) req;
         HttpServletResponse response = (HttpServletResponse) resp;
-
         String path = request.getRequestURI()
-                .substring(request.getContextPath().length());
+                              .substring(request.getContextPath().length());
 
-        // 白名单放行
-        if (isWhiteList(path)) {
-            chain.doFilter(req, resp);
-            return;
+        if (EXACT.contains(path) || PREFIX.stream().anyMatch(path::startsWith)) {
+            chain.doFilter(req, resp); return;
         }
-
-        // 检查 Session
-        HttpSession session = request.getSession(false);
+        HttpSession session = request.getSession(false);   // false：没有就返回 null，不新建
         if (session == null || session.getAttribute("loginUser") == null) {
             response.sendRedirect(request.getContextPath() + "/login");
             return;
         }
-
         chain.doFilter(req, resp);
     }
-
-    private boolean isWhiteList(String path) {
-        if (path.isEmpty() || "/".equals(path)) return true;
-        for (String w : WHITE_LIST) {
-            if (path.startsWith(w)) return true;
-        }
-        // 静态资源
-        return path.startsWith("/static/") || path.equals("/favicon.ico");
-    }
 }
 ```
 
-### 3. OnlineCountListener.java
+> **💡 深挖：放行名单为什么几乎人人都写漏**
+> 原始写法把 `"/"` 放进白名单又用 `startsWith` 判断，`"/users".startsWith("/")` 恒为真 —— **整个拦截器形同虚设，而登录功能照样"正常"**，所以功能测试永远发现不了，上线等于后台裸奔。四种典型漏法：①`equals("/")` 与 `startsWith("/")` 混用，根路径放行变成全局放行；②目录写 `/static` 而不是 `/static/`，`/staticXxx` 也被放行（反向的常见问题是漏写斜杠，CSS 自己被拦，登录页裸排版）；③只在 GET 分支加白名单，漏掉 `/login` 的 POST；④漏掉 `/error`、`/favicon.ico`，表现是"登录页样式全丢 + 无限 302 循环"。
+> 自检方法：拦截器里打一行 `log.info("skip={} path={}", hit, path)`，然后**不登录**手打 `/`、`/users`、`/users/list`、`/static/css/style.css`、`/login`、`/error` 六个 URL，日志里应当只剩 `/`、`/login`、`/static/**` 三条。
+
+### 3. OnlineCountListener
 
 ```java
-package com.example.listener;
-
-import jakarta.servlet.ServletContext;
-import jakarta.servlet.annotation.WebListener;
-import jakarta.servlet.http.*;
-
 @WebListener
 public class OnlineCountListener implements HttpSessionListener {
-
-    @Override
     public void sessionCreated(HttpSessionEvent se) {
         ServletContext ctx = se.getSession().getServletContext();
-        Integer count = (Integer) ctx.getAttribute("onlineCount");
-        ctx.setAttribute("onlineCount", count == null ? 1 : count + 1);
-    }
-
-    @Override
-    public void sessionDestroyed(HttpSessionEvent se) {
-        ServletContext ctx = se.getSession().getServletContext();
-        Integer count = (Integer) ctx.getAttribute("onlineCount");
-        if (count != null && count > 0) {
-            ctx.setAttribute("onlineCount", count - 1);
+        synchronized (ctx) {                       // setAttribute 不是原子累加
+            Integer n = (Integer) ctx.getAttribute("onlineCount");
+            ctx.setAttribute("onlineCount", n == null ? 1 : n + 1);
         }
     }
+    // sessionDestroyed 对称减一，且判 n > 0 防负数
 }
 ```
+
+`sessionDestroyed` 只在 `invalidate()` 或超时（`web.xml` 里配 30 分钟）时触发，用户直接关页面不算 —— 所以"在线人数"天生是估算值。
 
 ---
 
 ## 九、Servlet 层
 
-### 1. LoginServlet.java
+### 1. LoginServlet
 
 ```java
-package com.example.servlet;
-
-import com.example.entity.User;
-import com.example.service.UserService;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.annotation.WebServlet;
-import jakarta.servlet.http.*;
-
-import java.io.IOException;
-import java.sql.SQLException;
-
 @WebServlet("/login")
 public class LoginServlet extends HttpServlet {
 
-    private final UserService userService = new UserService();
+    private final UserService userService = new UserService();   // 无状态，可复用
 
-    @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
         req.getRequestDispatcher("/WEB-INF/views/login.jsp").forward(req, resp);
     }
 
-    @Override
     protected void doPost(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
         String username = req.getParameter("username");
         String password = req.getParameter("password");
-
-        if (username == null || username.trim().isEmpty()
-                || password == null || password.isEmpty()) {
-            req.setAttribute("error", "用户名和密码不能为空");
-            req.setAttribute("username", username);
-            req.getRequestDispatcher("/WEB-INF/views/login.jsp").forward(req, resp);
-            return;
-        }
-
         try {
-            User user = userService.login(username.trim(), password);
+            User user = userService.login(username, password);
             if (user == null) {
                 req.setAttribute("error", "用户名或密码错误");
-                req.setAttribute("username", username);
+                req.setAttribute("username", username);           // 回显用户名，密码绝不回显
                 req.getRequestDispatcher("/WEB-INF/views/login.jsp").forward(req, resp);
                 return;
             }
-            // 登录成功
-            HttpSession session = req.getSession();
-            session.setAttribute("loginUser", user);
-            resp.sendRedirect(req.getContextPath() + "/users");
-        } catch (RuntimeException e) {
+            req.getSession().setAttribute("loginUser", user);     // 登录成功才创建 Session
+            resp.sendRedirect(req.getContextPath() + "/users");   // 成功跳转用 redirect
+        } catch (BusinessException e) {
             req.setAttribute("error", e.getMessage());
-            req.setAttribute("username", username);
             req.getRequestDispatcher("/WEB-INF/views/login.jsp").forward(req, resp);
         } catch (SQLException e) {
-            throw new ServletException("登录失败", e);
+            throw new ServletException("登录失败", e);            // 交给 error-page
         }
     }
 }
 ```
 
-### 2. LogoutServlet.java
+口诀：**失败 forward（保住参数和错误信息），成功 redirect（换 URL，F5 不会重发）**。
+
+### 2. UserServlet：一个 Servlet 管所有用户动作
+
+映射 `/users/*`，用 `getPathInfo()` 分发（等价于 `?action=list` 的写法，见深挖）：
 
 ```java
-package com.example.servlet;
-
-import jakarta.servlet.ServletException;
-import jakarta.servlet.annotation.WebServlet;
-import jakarta.servlet.http.*;
-import java.io.IOException;
-
-@WebServlet("/logout")
-public class LogoutServlet extends HttpServlet {
-    @Override
-    protected void doGet(HttpServletRequest req, HttpServletResponse resp)
-            throws ServletException, IOException {
-        HttpSession session = req.getSession(false);
-        if (session != null) session.invalidate();
-        resp.sendRedirect(req.getContextPath() + "/login");
-    }
-}
-```
-
-### 3. UserServlet.java（核心控制器）
-
-```java
-package com.example.servlet;
-
-import com.example.entity.PageResult;
-import com.example.entity.User;
-import com.example.service.UserService;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.annotation.WebServlet;
-import jakarta.servlet.http.*;
-
-import java.io.IOException;
-import java.sql.SQLException;
-import java.util.Arrays;
-import java.util.List;
-import java.util.stream.Collectors;
-
 @WebServlet("/users/*")
 public class UserServlet extends HttpServlet {
 
     private final UserService userService = new UserService();
 
-    @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
-        String pathInfo = req.getPathInfo();
+        String p = req.getPathInfo() == null ? "/list" : req.getPathInfo();
         try {
-            if (pathInfo == null || "/".equals(pathInfo) || "/list".equals(pathInfo)) {
-                list(req, resp);
-            } else if ("/add".equals(pathInfo)) {
-                showForm(req, resp, null);
-            } else if ("/edit".equals(pathInfo)) {
-                showForm(req, resp, parseLong(req.getParameter("id")));
-            } else if ("/delete".equals(pathInfo)) {
-                delete(req, resp);
-            } else {
-                resp.sendError(404);
+            switch (p) {
+                case "/list"   -> list(req, resp);
+                case "/add"    -> form(req, resp, null);
+                case "/edit"   -> form(req, resp, parseLong(req.getParameter("id")));
+                case "/delete" -> { userService.delete(parseLong(req.getParameter("id")));
+                                    resp.sendRedirect(req.getContextPath() + "/users"); }
+                default -> resp.sendError(404);
             }
-        } catch (SQLException e) {
+        } catch (SQLException | BusinessException e) {
             throw new ServletException(e);
         }
     }
 
-    @Override
     protected void doPost(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
-        String pathInfo = req.getPathInfo();
+        String p = req.getPathInfo() == null ? "" : req.getPathInfo();
         try {
-            if ("/save".equals(pathInfo)) {
-                save(req, resp);
-            } else if ("/update".equals(pathInfo)) {
-                update(req, resp);
-            } else if ("/batchDelete".equals(pathInfo)) {
-                batchDelete(req, resp);
-            } else {
-                resp.sendError(404);
+            switch (p) {
+                case "/save"        -> saveOrUpdate(req, resp, false);
+                case "/update"      -> saveOrUpdate(req, resp, true);
+                case "/batchDelete" -> batchDelete(req, resp);
+                default -> resp.sendError(404);
             }
-        } catch (SQLException e) {
+        } catch (SQLException | BusinessException e) {
             throw new ServletException(e);
         }
     }
-
-    // ============ 列表 ============
 
     private void list(HttpServletRequest req, HttpServletResponse resp)
             throws SQLException, ServletException, IOException {
@@ -1006,105 +652,14 @@ public class UserServlet extends HttpServlet {
         String keyword = req.getParameter("keyword");
         Integer status = parseInteger(req.getParameter("status"));
 
-        PageResult<User> pageResult = userService.findByPage(keyword, status, page, size);
-
-        req.setAttribute("pageResult", pageResult);
-        req.setAttribute("keyword", keyword);
-        req.setAttribute("status", status);
+        req.setAttribute("pageResult", userService.findByPage(keyword, status, page, size));
+        req.setAttribute("keyword", keyword);              // 回填搜索框
+        req.setAttribute("status", status);                // 下拉框保持选中
         req.getRequestDispatcher("/WEB-INF/views/user-list.jsp").forward(req, resp);
     }
 
-    // ============ 表单 ============
-
-    private void showForm(HttpServletRequest req, HttpServletResponse resp, Long id)
+    private void saveOrUpdate(HttpServletRequest req, HttpServletResponse resp, boolean isEdit)
             throws SQLException, ServletException, IOException {
-        if (id != null) {
-            User user = userService.findById(id);
-            if (user == null) {
-                resp.sendError(404, "用户不存在");
-                return;
-            }
-            req.setAttribute("user", user);
-        }
-        req.getRequestDispatcher("/WEB-INF/views/user-form.jsp").forward(req, resp);
-    }
-
-    // ============ 新增 ============
-
-    private void save(HttpServletRequest req, HttpServletResponse resp)
-            throws SQLException, ServletException, IOException {
-        User user = buildUserFromRequest(req, false);
-        try {
-            userService.save(user);
-            resp.sendRedirect(req.getContextPath() + "/users");
-        } catch (RuntimeException e) {
-            req.setAttribute("error", e.getMessage());
-            req.setAttribute("user", user);
-            req.getRequestDispatcher("/WEB-INF/views/user-form.jsp").forward(req, resp);
-        }
-    }
-
-    // ============ 编辑 ============
-
-    private void update(HttpServletRequest req, HttpServletResponse resp)
-            throws SQLException, ServletException, IOException {
-        Long id = parseLong(req.getParameter("id"));
-        if (id == null) {
-            resp.sendError(400, "缺少 ID");
-            return;
-        }
-        User user = buildUserFromRequest(req, true);
-        user.setId(id);
-        try {
-            userService.update(user);
-            resp.sendRedirect(req.getContextPath() + "/users");
-        } catch (RuntimeException e) {
-            req.setAttribute("error", e.getMessage());
-            req.setAttribute("user", user);
-            req.getRequestDispatcher("/WEB-INF/views/user-form.jsp").forward(req, resp);
-        }
-    }
-
-    // ============ 删除 ============
-
-    private void delete(HttpServletRequest req, HttpServletResponse resp)
-            throws SQLException, IOException {
-        Long id = parseLong(req.getParameter("id"));
-        if (id == null) {
-            resp.sendError(400, "缺少 ID");
-            return;
-        }
-        try {
-            userService.delete(id);
-        } catch (RuntimeException e) {
-            // 可选：把错误信息存到 session，重定向后展示
-        }
-        resp.sendRedirect(req.getContextPath() + "/users");
-    }
-
-    // ============ 批量删除 ============
-
-    private void batchDelete(HttpServletRequest req, HttpServletResponse resp)
-            throws SQLException, IOException {
-        String[] idArr = req.getParameterValues("ids");
-        if (idArr == null || idArr.length == 0) {
-            resp.sendRedirect(req.getContextPath() + "/users");
-            return;
-        }
-        List<Long> ids = Arrays.stream(idArr)
-                .filter(s -> s != null && !s.isEmpty())
-                .map(Long::parseLong)
-                .collect(Collectors.toList());
-        try {
-            userService.deleteBatch(ids);
-        } catch (RuntimeException ignored) {
-        }
-        resp.sendRedirect(req.getContextPath() + "/users");
-    }
-
-    // ============ 工具方法 ============
-
-    private User buildUserFromRequest(HttpServletRequest req, boolean isEdit) {
         User user = new User();
         user.setUsername(req.getParameter("username"));
         user.setPassword(req.getParameter("password"));
@@ -1113,535 +668,273 @@ public class UserServlet extends HttpServlet {
         user.setEmail(req.getParameter("email"));
         user.setPhone(req.getParameter("phone"));
         user.setStatus(parseInt(req.getParameter("status"), 1));
-        return user;
-    }
-
-    private int parseInt(String s, int defaultValue) {
-        if (s == null || s.trim().isEmpty()) return defaultValue;
+        if (isEdit) user.setId(parseLong(req.getParameter("id")));
         try {
-            return Integer.parseInt(s.trim());
-        } catch (NumberFormatException e) {
-            return defaultValue;
+            if (isEdit) userService.update(user); else userService.save(user);
+            resp.sendRedirect(req.getContextPath() + "/users");        // PRG
+        } catch (BusinessException e) {
+            req.setAttribute("error", e.getMessage());
+            req.setAttribute("user", user);                            // 回填，别让用户重填
+            req.getRequestDispatcher("/WEB-INF/views/user-form.jsp").forward(req, resp);
         }
     }
-
-    private Integer parseInteger(String s) {
-        if (s == null || s.trim().isEmpty()) return null;
-        try {
-            return Integer.parseInt(s.trim());
-        } catch (NumberFormatException e) {
-            return null;
-        }
+    // parseInt/parseInteger/parseLong：空串或格式错返回默认值，从源头掐掉 NumberFormatException
+    private static int parseInt(String s, int def) {
+        try { return (s == null || s.isBlank()) ? def : Integer.parseInt(s.trim()); }
+        catch (NumberFormatException e) { return def; }
     }
-
-    private Long parseLong(String s) {
-        if (s == null || s.trim().isEmpty()) return null;
-        try {
-            return Long.parseLong(s.trim());
-        } catch (NumberFormatException e) {
-            return null;
-        }
+    private static Integer parseInteger(String s) {
+        try { return (s == null || s.isBlank()) ? null : Integer.valueOf(s.trim()); }
+        catch (NumberFormatException e) { return null; }
+    }
+    private static Long parseLong(String s) {
+        try { return (s == null || s.isBlank()) ? null : Long.valueOf(s.trim()); }
+        catch (NumberFormatException e) { return null; }
     }
 }
 ```
+
+`parseInt` 一律「容错 + 默认值」，等于给 URL 加了一层护栏：手改 `?page=abc` 不会 500，最多回到第 1 页。但它不能替代业务校验 —— `page=-5` 要通过 `PageResult` 的边界修正处理，不能指望解析函数。
+
+批量删除是唯一"一个请求删多条"的动作：
+
+```java
+private void batchDelete(HttpServletRequest req, HttpServletResponse resp)
+        throws SQLException, IOException {
+    String[] raw = req.getParameterValues("ids");          // 同名多值 → 数组
+    if (raw == null || raw.length == 0) {                  // 空选：直接回列表，不报错
+        resp.sendRedirect(req.getContextPath() + "/users");
+        return;
+    }
+    Long[] ids = Arrays.stream(raw)
+            .filter(s -> s != null && !s.isBlank())
+            .map(Long::valueOf)
+            .toArray(Long[]::new);
+    userService.deleteBatch(ids);
+    resp.sendRedirect(req.getContextPath() + "/users");    // PRG
+}
+```
+
+注意 `req.getParameterValues` 与 `getParameter` 的区别：复选框同名多值时前者才是数组，后者只会返回第一个 —— 用错的表现是"多选只删掉了第一条"。
+
+> **💡 深挖：一个 Servlet 管多动作 vs RESTful**
+> 优点很实在：编码、日志、登录校验、异常处理只有一个入口；不用为 8 个动作写 8 个类；URL 短。缺点同样实在：`switch` 越写越长，最后长成 800 行的"上帝 Servlet"；HTTP 方法语义被浪费 —— 查询、删除、批量删除全靠路径区分，缓存、幂等、按方法配权限都没法做；搬到 Spring MVC 后这套写法会退化成一个 `@RequestMapping("/user")` 里塞十个 `if`，跟框架能力对着干。
+> RESTful 版：`GET /users`（列表）、`GET /users/{id}`（详情）、`POST /users`（新增）、`PUT /users/{id}`（全量更新）、`PATCH /users/{id}`（改状态）、`DELETE /users/{id}`。"资源 + 方法"两个维度正交，网关和权限都能按方法配；代价是 HTML 表单只支持 GET/POST，得加隐藏域 `_method` + Filter 里 `req.getParameter("_method")` 覆盖，或前端走 `fetch`。教学项目 `action` 分发足够，一旦要对外提供接口就该换。
 
 ---
 
 ## 十、JSP 视图
 
-### 1. login.jsp
+### 1. login.jsp（只留关键部分）
 
 ```jsp
 <%@ page contentType="text/html;charset=UTF-8" %>
 <%@ taglib prefix="c" uri="jakarta.tags.core" %>
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <title>登录 - 用户管理系统</title>
-    <link rel="stylesheet" href="${pageContext.request.contextPath}/static/css/style.css">
-</head>
-<body class="login-page">
-    <div class="login-box">
-        <h2>用户管理系统</h2>
-        <c:if test="${not empty error}">
-            <p class="error">${error}</p>
-        </c:if>
-        <form action="${pageContext.request.contextPath}/login" method="post">
-            <div class="form-group">
-                <label>用户名</label>
-                <input type="text" name="username" value="${username}" required autofocus>
-            </div>
-            <div class="form-group">
-                <label>密码</label>
-                <input type="password" name="password" required>
-            </div>
-            <button type="submit" class="btn btn-primary btn-block">登录</button>
-        </form>
-        <p class="tip">测试账号：admin / 123456</p>
-    </div>
-</body>
-</html>
+<form action="${pageContext.request.contextPath}/login" method="post">
+    <c:if test="${not empty error}"><p class="error">${error}</p></c:if>
+    <input type="text"     name="username" value="${username}" required autofocus>
+    <input type="password" name="password" required>
+    <button type="submit">登录</button>
+</form>
 ```
 
-### 2. user-list.jsp
+### 2. user-list.jsp：表格 + 分页
 
 ```jsp
-<%@ page contentType="text/html;charset=UTF-8" %>
 <%@ taglib prefix="c" uri="jakarta.tags.core" %>
-<%@ taglib prefix="fmt" uri="jakarta.tags.fmt" %>
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <title>用户列表</title>
-    <link rel="stylesheet" href="${pageContext.request.contextPath}/static/css/style.css">
-</head>
-<body>
-<div class="container">
-    <header class="header">
-        <h1>用户管理系统</h1>
-        <div class="user-info">
-            <span>欢迎，${sessionScope.loginUser.nickname}</span>
-            <span>在线：${applicationScope.onlineCount}</span>
-            <a href="${pageContext.request.contextPath}/logout" class="btn btn-sm">退出</a>
-        </div>
-    </header>
 
-    <!-- 搜索栏 -->
-    <form action="${pageContext.request.contextPath}/users" method="get" class="search-form">
-        <input type="text" name="keyword" value="${keyword}" placeholder="用户名/昵称/邮箱">
-        <select name="status">
-            <option value="">全部状态</option>
-            <option value="1" ${status == 1 ? 'selected' : ''}>正常</option>
-            <option value="0" ${status == 0 ? 'selected' : ''}>禁用</option>
-        </select>
-        <button type="submit" class="btn btn-primary">搜索</button>
-        <a href="${pageContext.request.contextPath}/users/add" class="btn btn-success">新增用户</a>
-    </form>
+<!-- 搜索栏：method 必须 get，用 POST 的话刷新就会重复提交 -->
+<form action="${pageContext.request.contextPath}/users" method="get">
+    <input type="text" name="keyword" value="${keyword}" placeholder="用户名/昵称/邮箱">
+    <select name="status">
+        <option value="">全部</option>
+        <option value="1" ${status == 1 ? 'selected' : ''}>正常</option>
+        <option value="0" ${status == 0 ? 'selected' : ''}>禁用</option>
+    </select>
+    <button type="submit">搜索</button>
+</form>
 
-    <!-- 用户表格 -->
-    <form action="${pageContext.request.contextPath}/users/batchDelete" method="post" id="batchForm">
-        <table class="data-table">
-            <thead>
+<table>
+    <c:choose>
+        <c:when test="${empty pageResult.list}">
+            <tr><td colspan="8">暂无数据</td></tr>
+        </c:when>
+        <c:otherwise>
+            <c:forEach items="${pageResult.list}" var="u">
                 <tr>
-                    <th><input type="checkbox" id="checkAll"></th>
-                    <th>ID</th>
-                    <th>用户名</th>
-                    <th>昵称</th>
-                    <th>年龄</th>
-                    <th>邮箱</th>
-                    <th>状态</th>
-                    <th>创建时间</th>
-                    <th>操作</th>
+                    <td><input type="checkbox" name="ids" value="${u.id}" form="batchForm"></td>
+                    <td>${u.id}</td><td>${u.username}</td><td>${u.nickname}</td>
+                    <td>${u.age}</td><td>${u.email}</td>
+                    <td>${u.status == 1 ? '正常' : '禁用'}</td>
+                    <td>${u.createTime}</td>
                 </tr>
-            </thead>
-            <tbody>
-                <c:choose>
-                    <c:when test="${empty pageResult.list}">
-                        <tr><td colspan="9" class="empty">暂无数据</td></tr>
-                    </c:when>
-                    <c:otherwise>
-                        <c:forEach items="${pageResult.list}" var="u">
-                            <tr>
-                                <td><input type="checkbox" name="ids" value="${u.id}"></td>
-                                <td>${u.id}</td>
-                                <td>${u.username}</td>
-                                <td>${u.nickname}</td>
-                                <td>${u.age}</td>
-                                <td>${u.email}</td>
-                                <td>
-                                    <c:choose>
-                                        <c:when test="${u.status == 1}">
-                                            <span class="badge badge-success">正常</span>
-                                        </c:when>
-                                        <c:otherwise>
-                                            <span class="badge badge-danger">禁用</span>
-                                        </c:otherwise>
-                                    </c:choose>
-                                </td>
-                                <td>
-                                    <fmt:formatDate value="${u.createTime}"
-                                        pattern="yyyy-MM-dd HH:mm" />
-                                </td>
-                                <td class="actions">
-                                    <a href="${pageContext.request.contextPath}/users/edit?id=${u.id}"
-                                       class="btn btn-sm btn-primary">编辑</a>
-                                    <a href="javascript:void(0)"
-                                       onclick="confirmDelete(${u.id})"
-                                       class="btn btn-sm btn-danger">删除</a>
-                                </td>
-                            </tr>
-                        </c:forEach>
-                    </c:otherwise>
-                </c:choose>
-            </tbody>
-        </table>
-        <div class="batch-actions">
-            <button type="button" class="btn btn-danger" onclick="batchDelete()">批量删除</button>
-        </div>
-    </form>
-
-    <!-- 分页 -->
-    <c:if test="${pageResult.totalPages > 1}">
-        <div class="pagination">
-            <span>共 ${pageResult.total} 条 / ${pageResult.totalPages} 页</span>
-
-            <c:if test="${pageResult.hasPrev}">
-                <a href="${pageContext.request.contextPath}/users?page=${pageResult.prevPage}&keyword=${keyword}&status=${status}">上一页</a>
-            </c:if>
-
-            <c:forEach begin="1" end="${pageResult.totalPages}" var="i">
-                <c:choose>
-                    <c:when test="${i == pageResult.page}">
-                        <span class="current">${i}</span>
-                    </c:when>
-                    <c:otherwise>
-                        <a href="${pageContext.request.contextPath}/users?page=${i}&keyword=${keyword}&status=${status}">${i}</a>
-                    </c:otherwise>
-                </c:choose>
             </c:forEach>
+        </c:otherwise>
+    </c:choose>
+</table>
 
-            <c:if test="${pageResult.hasNext}">
-                <a href="${pageContext.request.contextPath}/users?page=${pageResult.nextPage}&keyword=${keyword}&status=${status}">下一页</a>
-            </c:if>
-        </div>
+<!-- 分页：链接必须带上全部查询条件，否则一翻页搜索条件就丢 -->
+<c:if test="${pageResult.totalPages > 0}">
+    <span>共 ${pageResult.total} 条 / ${pageResult.totalPages} 页</span>
+    <c:if test="${pageResult.hasPrev}">
+        <a href="?page=${pageResult.prevPage}&keyword=${keyword}&status=${status}">上一页</a>
     </c:if>
-</div>
-
-<script>
-    // 全选
-    document.getElementById('checkAll').addEventListener('change', function() {
-        document.querySelectorAll('input[name="ids"]').forEach(cb => cb.checked = this.checked);
-    });
-
-    // 单个删除
-    function confirmDelete(id) {
-        if (confirm('确认删除该用户？')) {
-            location.href = '${pageContext.request.contextPath}/users/delete?id=' + id;
-        }
-    }
-
-    // 批量删除
-    function batchDelete() {
-        const checked = document.querySelectorAll('input[name="ids"]:checked');
-        if (checked.length === 0) {
-            alert('请至少选择一条记录');
-            return;
-        }
-        if (confirm('确认删除选中的 ' + checked.length + ' 条记录？')) {
-            document.getElementById('batchForm').submit();
-        }
-    }
-</script>
-</body>
-</html>
+    <c:forEach begin="1" end="${pageResult.totalPages}" var="i">
+        <c:choose>
+            <c:when test="${i == pageResult.page}"><b>${i}</b></c:when>
+            <c:otherwise>
+                <a href="?page=${i}&keyword=${keyword}&status=${status}">${i}</a>
+            </c:otherwise>
+        </c:choose>
+    </c:forEach>
+    <c:if test="${pageResult.hasNext}">
+        <a href="?page=${pageResult.nextPage}&keyword=${keyword}&status=${status}">下一页</a>
+    </c:if>
+</c:if>
 ```
 
-### 3. user-form.jsp
+批量删除的 `<form id="batchForm" method="post" action=".../users/batchDelete">` 只包一个提交按钮，表格里的复选框用 HTML5 的 `form="batchForm"` 关联，避免 `<form>` 嵌 `<form>`。样式全部丢给 `static/css/style.css`，别在 JSP 里写 CSS。
+
+全选与二次确认是唯一值得留在页面里的脚本：
+
+```html
+<script>
+  const all = document.getElementById('checkAll');
+  const boxes = () => document.querySelectorAll('input[name="ids"]');
+  all.addEventListener('change', () => boxes().forEach(b => b.checked = all.checked));
+
+  document.getElementById('batchForm').addEventListener('submit', e => {
+    const n = document.querySelectorAll('input[name="ids"]:checked').length;
+    if (n === 0) { e.preventDefault(); alert('请先勾选要删除的用户'); return; }
+    if (!confirm(`确认删除选中的 ${n} 个用户？`)) e.preventDefault();
+  });
+</script>
+```
+
+注意 `confirm()` 必须在 `submit` 事件里同步调用：写成 `setTimeout` 或 `async` 里等 `await` 之后再 `preventDefault()` 已经来不及，表单早就提交了。
+
+### 3. user-form.jsp：新增/编辑共用
 
 ```jsp
-<%@ page contentType="text/html;charset=UTF-8" %>
-<%@ taglib prefix="c" uri="jakarta.tags.core" %>
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <title>${empty user.id ? '新增' : '编辑'}用户</title>
-    <link rel="stylesheet" href="${pageContext.request.contextPath}/static/css/style.css">
-</head>
-<body>
-<div class="container">
-    <header class="header">
-        <h1>${empty user.id ? '新增用户' : '编辑用户'}</h1>
-        <a href="${pageContext.request.contextPath}/users" class="btn">返回列表</a>
-    </header>
-
-    <c:if test="${not empty error}">
-        <p class="error">${error}</p>
+<form action="${pageContext.request.contextPath}/users/${empty user.id ? 'save' : 'update'}"
+      method="post">
+    <c:if test="${not empty user.id}">
+        <input type="hidden" name="id" value="${user.id}">
     </c:if>
-
-    <form action="${pageContext.request.contextPath}/users/${empty user.id ? 'save' : 'update'}"
-          method="post" class="form">
-        <c:if test="${not empty user.id}">
-            <input type="hidden" name="id" value="${user.id}">
-        </c:if>
-
-        <div class="form-group">
-            <label>用户名 <span class="required">*</span></label>
-            <input type="text" name="username" value="${user.username}"
-                   ${empty user.id ? 'required' : 'readonly'} maxlength="50">
-        </div>
-
-        <c:if test="${empty user.id}">
-            <div class="form-group">
-                <label>密码 <span class="required">*</span></label>
-                <input type="password" name="password" required minlength="6" maxlength="50">
-            </div>
-        </c:if>
-
-        <div class="form-group">
-            <label>昵称</label>
-            <input type="text" name="nickname" value="${user.nickname}" maxlength="50">
-        </div>
-
-        <div class="form-group">
-            <label>年龄</label>
-            <input type="number" name="age" value="${user.age}" min="1" max="150">
-        </div>
-
-        <div class="form-group">
-            <label>邮箱</label>
-            <input type="email" name="email" value="${user.email}" maxlength="100">
-        </div>
-
-        <div class="form-group">
-            <label>手机号</label>
-            <input type="text" name="phone" value="${user.phone}" maxlength="20">
-        </div>
-
-        <div class="form-group">
-            <label>状态</label>
-            <select name="status">
-                <option value="1" ${user.status == 1 or empty user.status ? 'selected' : ''}>正常</option>
-                <option value="0" ${user.status == 0 ? 'selected' : ''}>禁用</option>
-            </select>
-        </div>
-
-        <div class="form-actions">
-            <button type="submit" class="btn btn-primary">保存</button>
-            <a href="${pageContext.request.contextPath}/users" class="btn">取消</a>
-        </div>
-    </form>
-</div>
-</body>
-</html>
+    <input type="text" name="username" value="${user.username}"
+           ${empty user.id ? 'required' : 'readonly'}>
+    <c:if test="${empty user.id}">
+        <input type="password" name="password" required minlength="6">
+    </c:if>
+    <input type="text"   name="nickname" value="${user.nickname}">
+    <input type="number" name="age"      value="${user.age}" min="1" max="150">
+    <input type="email"  name="email"    value="${user.email}">
+    <input type="text"   name="phone"    value="${user.phone}">
+    <select name="status">
+        <option value="1" ${user.status != 0 ? 'selected' : ''}>正常</option>
+        <option value="0" ${user.status == 0 ? 'selected' : ''}>禁用</option>
+    </select>
+    <button type="submit">保存</button>
+</form>
 ```
 
-### 4. error.jsp
+`readonly` 只挡前端，Service 的 `update` 里同样不能更新 `username` —— HTML 属性不是安全边界。状态下拉用 `!= 0` 而不是 `== 1`，是为了新增时 `status` 为 `null` 也能选中"正常"。
+
+### 4. error.jsp 与 web.xml
 
 ```jsp
 <%@ page contentType="text/html;charset=UTF-8" isErrorPage="true" %>
-<!DOCTYPE html>
-<html>
-<head><title>出错了</title></head>
-<body>
-    <h1>哎呀，出错了</h1>
-    <p>错误信息：${pageContext.exception.message}</p>
-    <a href="${pageContext.request.contextPath}/users">返回首页</a>
-</body>
-</html>
+<h1>出错了</h1><p>${pageContext.exception.message}</p>
 ```
-
-### 5. style.css
-
-```css
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: -apple-system, "Microsoft YaHei", sans-serif; background: #f5f5f5; color: #333; }
-
-.container { max-width: 1200px; margin: 0 auto; padding: 20px; }
-
-.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
-.header h1 { font-size: 24px; color: #2c3e50; }
-.user-info { display: flex; gap: 15px; align-items: center; }
-
-.search-form { display: flex; gap: 10px; margin-bottom: 20px; background: #fff; padding: 15px; border-radius: 6px; }
-.search-form input, .search-form select { padding: 8px 12px; border: 1px solid #ddd; border-radius: 4px; }
-
-.data-table { width: 100%; background: #fff; border-collapse: collapse; border-radius: 6px; overflow: hidden; }
-.data-table th, .data-table td { padding: 12px; text-align: left; border-bottom: 1px solid #eee; }
-.data-table th { background: #f8f9fa; font-weight: 600; }
-.data-table tr:hover { background: #f8f9fa; }
-.data-table .empty { text-align: center; color: #999; padding: 40px; }
-
-.badge { padding: 3px 8px; border-radius: 3px; font-size: 12px; }
-.badge-success { background: #d4edda; color: #155724; }
-.badge-danger { background: #f8d7da; color: #721c24; }
-
-.btn { display: inline-block; padding: 8px 16px; border: 1px solid #ddd; border-radius: 4px;
-       background: #fff; color: #333; text-decoration: none; cursor: pointer; font-size: 14px; }
-.btn:hover { background: #f0f0f0; }
-.btn-primary { background: #007bff; color: #fff; border-color: #007bff; }
-.btn-primary:hover { background: #0056b3; }
-.btn-success { background: #28a745; color: #fff; border-color: #28a745; }
-.btn-success:hover { background: #1e7e34; }
-.btn-danger { background: #dc3545; color: #fff; border-color: #dc3545; }
-.btn-danger:hover { background: #b21f2d; }
-.btn-sm { padding: 4px 10px; font-size: 12px; }
-.btn-block { width: 100%; }
-
-.batch-actions { margin: 15px 0; }
-
-.pagination { display: flex; gap: 5px; align-items: center; margin-top: 20px; }
-.pagination a, .pagination span { padding: 6px 12px; border: 1px solid #ddd; border-radius: 4px;
-                                   text-decoration: none; color: #333; background: #fff; }
-.pagination .current { background: #007bff; color: #fff; border-color: #007bff; }
-
-.form { background: #fff; padding: 30px; border-radius: 6px; max-width: 600px; }
-.form-group { margin-bottom: 20px; }
-.form-group label { display: block; margin-bottom: 6px; font-weight: 500; }
-.form-group input, .form-group select { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
-.required { color: #dc3545; }
-.form-actions { display: flex; gap: 10px; margin-top: 20px; }
-
-.error { color: #dc3545; background: #f8d7da; padding: 10px; border-radius: 4px; margin-bottom: 15px; }
-
-/* 登录页 */
-.login-page { display: flex; justify-content: center; align-items: center; min-height: 100vh; background: #f0f2f5; }
-.login-box { background: #fff; padding: 40px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); width: 360px; }
-.login-box h2 { text-align: center; margin-bottom: 30px; color: #2c3e50; }
-.login-box .form-group { margin-bottom: 20px; }
-.login-box .tip { text-align: center; color: #999; font-size: 12px; margin-top: 15px; }
-```
-
----
-
-## 十一、web.xml（可选）
-
-如果全部用注解，`web.xml` 可以只保留基本配置：
 
 ```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee
-         https://jakarta.ee/xml/ns/jakartaee/web-app_6_0.xsd"
-         version="6.0">
-
-    <display-name>用户管理系统</display-name>
-
-    <welcome-file-list>
-        <welcome-file>index.jsp</welcome-file>
-    </welcome-file-list>
-
-    <session-config>
-        <session-timeout>30</session-timeout>
-    </session-config>
-
-    <error-page>
-        <error-code>404</error-code>
-        <location>/WEB-INF/views/error.jsp</location>
-    </error-page>
-    <error-page>
-        <error-code>500</error-code>
-        <location>/WEB-INF/views/error.jsp</location>
-    </error-page>
-    <error-page>
-        <exception-type>java.lang.Throwable</exception-type>
-        <location>/WEB-INF/views/error.jsp</location>
-    </error-page>
-</web-app>
+<error-page><error-code>404</error-code><location>/WEB-INF/views/error.jsp</location></error-page>
+<error-page><error-code>500</error-code><location>/WEB-INF/views/error.jsp</location></error-page>
+<error-page><exception-type>java.lang.Throwable</exception-type>
+           <location>/WEB-INF/views/error.jsp</location></error-page>
+<session-config><session-timeout>30</session-timeout></session-config>
 ```
 
-### index.jsp
+`isErrorPage="true"` 才能用 `pageContext.exception`；生产环境别把 `exception.message` 直接吐给用户（会泄露 SQL、路径、类名），换成一个错误编号 + 服务端日志。
 
-```jsp
-<%@ page contentType="text/html;charset=UTF-8" %>
-<% response.sendRedirect(request.getContextPath() + "/users"); %>
-```
-
----
-
-## 十二、测试与验收
-
-### 1. 启动流程
-
-1. 建库建表，插入初始数据
-2. 修改 `db.properties` 中的数据库连接信息
-3. IDEA 配置 Tomcat，部署 `user-management:war exploded`
-4. 启动 Tomcat，访问 `http://localhost:8080/user-management/`
-
-### 2. 验收清单
-
-| 序号 | 功能 | 验收标准 |
-|------|------|----------|
-| 1 | 未登录访问 | 自动跳转登录页 |
-| 2 | 登录失败 | 显示"用户名或密码错误"，用户名回显 |
-| 3 | 登录成功 | 跳转用户列表，显示昵称 |
-| 4 | 用户列表 | 分页正常，显示所有字段 |
-| 5 | 搜索 | 按用户名/昵称/邮箱模糊查询，状态筛选 |
-| 6 | 新增用户 | 用户名重复提示，密码加密存储 |
-| 7 | 编辑用户 | 数据回显，用户名不可改 |
-| 8 | 删除用户 | 二次确认，admin 不可删 |
-| 9 | 批量删除 | 全选/多选，批量删除 |
-| 10 | 在线人数 | 不同浏览器打开，人数变化 |
-| 11 | 退出登录 | Session 失效，跳登录页 |
-| 12 | 中文不乱码 | 所有页面、输入输出正常 |
-| 13 | SQL 注入 | 输入 `' OR '1'='1` 无法登录 |
-
-### 3. 常见问题排查
-
-| 问题 | 原因 | 解决 |
-|------|------|------|
-| 404 | 路径错误 | 检查 `@WebServlet` 和链接 |
-| 500 | 空指针/数据库异常 | 看 Tomcat 日志 |
-| 中文乱码 | 编码不一致 | 检查 Filter、JSP、数据库字符集 |
-| 数据库连不上 | 配置错误 | 检查 `db.properties` |
-| 静态资源 404 | Filter 拦截 | 白名单放行 `/static/` |
-| 分页不生效 | 参数解析错误 | 检查 `parseInt` 默认值 |
-| 删除后跳转 404 | 重定向路径错误 | 加 `contextPath` |
-| 登录后仍被拦截 | Session 未正确写入 | 检查 `session.setAttribute` |
-| JSTL 标签不识别 | 缺依赖或 uri 错 | 检查 pom 和 taglib |
+> **💡 深挖：表单重复提交与 PRG**
+> 三个来源要分开治：①**刷新重发** —— 浏览器对 POST 结果按 F5 会重发最后一次请求，`save` 就插两条；②**双击提交** —— 按钮点两下，两个请求几乎同时到达；③**后退再提交 / 网络重试**。
+> PRG（Post/Redirect/Get）解决①③：POST 处理完 `sendRedirect` 到一个 GET 地址，地址栏换成 GET，F5 只是重新 GET。本项目所有写操作都按 PRG 写（`resp.sendRedirect(ctx + "/users")`），这是最便宜也最该先做的一步。
+> ② 要靠幂等令牌：提交前把 `UUID` 同时放进 Session 和表单隐藏域，处理时 `session.removeAttribute(token)`，取不到就拒绝 —— `remove` 是原子的，天然抗并发。重定向后要显示一次性提示就用 flash 消息：`msg` 暂存 Session，JSP 显示后立刻删除，否则提示会一直挂在页面上。
 
 ---
 
-## 十三、优化与拓展
+## 十一、跑通与验收
 
-### 1. 代码优化
-- 抽取 BaseServlet 统一处理转发、参数解析
-- 用 `@WebServlet` 的 `loadOnStartup` 提前初始化
-- 用 Filter 统一处理异常，避免每个 Servlet try-catch
-- 用反射封装通用 CRUD
+| 步骤 | 动作 | 期望 |
+|---|---|---|
+| 1 | 执行建表 SQL | `sys_user` 存在，`admin` 可查 |
+| 2 | 改 `db.properties` | 用户名/密码/端口与本机一致 |
+| 3 | 打包 | `mvn clean package` 生成 `target/user-management.war` |
+| 4 | 部署 | Tomcat 10.1 部署 war（或 IDEA 配 war exploded） |
+| 5 | 访问 | `http://localhost:8080/user-management/` |
 
-### 2. 功能拓展
-- **角色权限**：区分管理员、普通用户，不同角色不同权限
-- **导出 Excel**：用 POI 导出用户列表
-- **文件上传**：用户头像上传
-- **修改密码**：用户自己改密码
-- **操作日志**：记录谁在何时做了什么
-- **软删除**：加 `deleted` 字段，不物理删除
-
-### 3. 前后端分离改造
-- Controller 改为 `@RestController` 返回 JSON
-- 前端用 Vue/React + axios 调用接口
-- 用 Token（JWT）替代 Session
-
-### 4. 引入框架
-- 用 **MyBatis** 替代手写 JDBC（Day9）
-- 用 **Spring** 管理 Bean 和事务（Day11）
-- 用 **Spring MVC** 替代 Servlet（Day12）
-- 用 **SSM 整合** 重构整个项目（Day13）
+| # | 验收项 | 判断标准 |
+|---|---|---|
+| 1 | 未登录拦截 | 直接访问 `/users` → 302 到 `/login` |
+| 2 | 登录失败 | 提示"用户名或密码错误"，用户名回显、密码不回显 |
+| 3 | 登录成功 | 跳到列表，页头显示昵称 |
+| 4 | 分页 | 点第 2 页数据变化，搜索条件仍在 URL 里 |
+| 5 | 搜索 | 用户名/昵称/邮箱模糊匹配 + 状态筛选 |
+| 6 | 新增 | 重名报错并回填；库里密码是 32 位摘要 |
+| 7 | 编辑 | 数据回显，用户名只读 |
+| 8 | 删除 | 二次确认；`admin` 删不掉 |
+| 9 | 批量删除 | 全选后一次删多条，空选不报错 |
+| 10 | 在线人数 | 两个浏览器各登录一次，计数 +2，退出 -1 |
+| 11 | 中文 | 新增含中文的昵称，列表不乱码 |
+| 12 | SQL 注入 | 用户名输 `' OR '1'='1` 登录失败 |
+| 13 | 刷新 | 新增成功后按 F5，不重复插入 |
 
 ---
 
-## 十四、总结
+## 十二、常见坑与排错
 
-### 本项目整合的知识点
+| 现象 | 根因 | 排查/修复 |
+|---|---|---|
+| 未登录也能进列表页 | 白名单含 `"/"` 且用 `startsWith`，恒命中 | 精确路径用 `equals`，目录用 `startsWith("/static/")`；不登录手打 6 个 URL 验证 |
+| 登录页样式全丢 / 无限 302 循环 | `/static/css/*` 没放行，CSS 请求被重定向到登录页 | 白名单加 `/static/`；看 Network 面板里 `style.css` 的状态码 |
+| `jakarta.servlet.ServletException: 无法在响应已提交后转发` | 先 `resp.getWriter().print()` 或先 `sendRedirect` 又去 `forward` | 一个请求只能二选一：forward 或 redirect |
+| 创建时间列空白或抛 `ELException` | `<fmt:formatDate>` 只吃 `java.util.Date`，`LocalDateTime` 不行 | 直接 `${u.createTime}`，或实体提供格式化好的 `getCreateTimeStr()` |
+| POST 中文乱码，GET 正常 | Filter 在 `getParameter` 之后才设编码，或 Filter 顺序不定 | 编码 Filter 必须最靠前；有顺序要求就写 `web.xml` 的 `<filter-mapping>` 顺序，别靠注解 |
+| `程序包 jakarta.servlet 不存在` / `Cannot resolve symbol 'servlet'` | Tomcat 9 及以下是 `javax.*`，依赖与容器不匹配 | 统一 Tomcat 10.1 + `jakarta.servlet-api:6.0.0` |
+| 页面出现 `${…}` 原样文本 | 缺 JSTL，或 `web.xml` 版本过低（`web-app 2.3` 直接关掉 EL） | 补 JSTL 实现依赖；`web.xml` 用 6.0 的 `jakartaee` 命名空间 |
+| `JSTL 标签不识别` / `绝对 URI 无法解析` | 用了 `http://java.sun.com/jsp/jstl/core`（1.x）配 jakarta 3.0 | uri 改 `jakarta.tags.core` / `jakarta.tags.fmt` |
+| `Access denied for user 'root'@'localhost' (using password: YES)` | `db.properties` 密码或端口错 | 命令行先 `mysql -uroot -p` 验证，再改配置 |
+| `Public Key Retrieval is not allowed` | MySQL 8 默认 `caching_sha2_password`，URL 缺参数 | URL 加 `allowPublicKeyRetrieval=true&useSSL=false` |
+| `HikariPool-1 - Connection is not available, request timed out` | DAO 里 `Connection` 没关，池被借空 | 所有 `Connection/PreparedStatement/ResultSet` 一律 try-with-resources |
+| 翻到第 2 页搜索条件丢失 | 分页链接只带了 `page` | 链接拼上 `keyword`、`status` 全部条件 |
+| 点删除链接被预加载策略误删 | 删除用 `<a href>` + GET，没有幂等语义 | 删除改 POST；GET 只用于查询 |
+| 批量删除抛 `NumberFormatException` | `ids` 里有空串或非数字 | 先 `filter(s -> s != null && !s.isBlank())` 再 `map` |
+| `Unknown column 'createTime' in 'field list'` | 实体字段与列名不一致，`mapRow` 按驼峰取值 | `mapRow` 里一律用真实列名 `create_time` |
 
-| Day | 知识点 | 应用 |
-|-----|--------|------|
-| Day1 | HTTP、RESTful、JSON | 请求响应、状态码 |
-| Day2 | Servlet 生命周期 | `@WebServlet`、doGet/doPost |
-| Day3 | 转发/重定向、Session、Filter | 登录跳转、会话管理、拦截器 |
-| Day4 | JSP、EL、JSTL、MVC | 视图层、EL 取值、JSTL 循环 |
-| Day5 | JDBC、PreparedStatement、连接池 | DAO 层、防注入、HikariCP |
-| Day6 | MySQL、索引、分页 | 建表、分页查询、模糊搜索 |
+---
 
-### 项目亮点
-- ✅ **分层清晰**：Servlet → Service → DAO → Entity
-- ✅ **安全**：PreparedStatement 防注入、MD5 加盐、JSTL 转义防 XSS
-- ✅ **健壮**：连接池管理、参数校验、异常处理
-- ✅ **规范**：统一返回、统一编码、RESTful 风格 URL
-- ✅ **完整**：登录、CRUD、分页、搜索、批量操作、在线统计
+## 十三、小结
 
-### 下周预告
-第2周将进入**主流框架**：
-- Day8：Maven 进阶与项目分层
-- Day9：MyBatis 入门（替代手写 JDBC）
-- Day10：MyBatis 进阶（动态 SQL、关联查询）
-- Day11：Spring 核心（IoC、DI、AOP）
-- Day12：Spring MVC（替代 Servlet）
-- Day13：SSM 整合（Spring + Spring MVC + MyBatis）
-- Day14：综合项目：博客系统
+### 一句话记住
 
-用框架重构今天的项目，代码量会大幅减少，维护性大幅提升。
+- Filter 管横切（编码/登录/日志），Servlet 管调度，Service 管规则与事务，DAO 只管 SQL。
+- 失败 forward、成功 redirect；所有写操作一律 PRG。
+- 视图放 `WEB-INF`，页面里所有路径都带 `contextPath`。
+- `PreparedStatement` 是防注入的底线，唯一索引是并发的底线。
+- 密码存"每用户随机盐 + 慢哈希"，MD5 加不加盐都不合格。
+
+### 高频面试题
+
+1. **转发和重定向在这个项目里分别用在哪？** 登录失败、校验失败用 forward（同一请求，能带 `request` 属性和表单值）；登录成功、增删改成功用 redirect（换 URL，避免 F5 重发）。
+2. **为什么 DAO 层不能写业务判断？** 业务规则会变（比如"管理员不可删"），写进 SQL 后换库换框架就要重写；DAO 保持纯 SQL 映射才能被 MyBatis 直接替换。
+3. **`AuthFilter` 怎么保证不放漏？** 精确路径 `equals`、目录用带斜杠的 `startsWith` 前缀；不登录手打全部 URL 自测；拦截器里打 hit 日志。
+4. **登录为什么用 `getSession(false)`？** 拦截器不能为未登录用户创建 Session，否则每个爬虫请求都生成会话，内存和在线人数都会失真。
+5. **手写 JDBC 项目的事务该加在哪？** Service 方法上，用 `ThreadLocal` 让一次业务调用共享一个 `Connection`；DAO 只执行 SQL，不提交。
+6. **密码用 MD5 加盐够吗？** 不够。全局固定盐等效于不加盐；要用每用户随机盐 + 慢哈希（BCrypt/PBKDF2/Argon2），用代价因子抬高爆破成本。
+7. **分页的两条 SQL 怎么保证一致？** 条件拼接封装成同一个方法（`buildCondition`），`count` 与 `select` 都调它；只改一处就会出现"总页数对不上、翻页点不动"。
+8. **JSP 放在 `WEB-INF` 下怎么访问？** 只能经 Servlet `forward`；这样所有入口都过了 Filter 与参数校验，也避免用户直接访问带 SQL 逻辑的页面。
+
+### 明日衔接
+
+Day8 把这份单模块工程按 `web → service → dao → common` 拆成 Maven 多模块，顺便把"事务边界、接口与实现、统一返回"这些今天靠人肉守的规矩，变成工程结构上的约束。

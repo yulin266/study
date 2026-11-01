@@ -1,424 +1,260 @@
+# Day10：MyBatis 进阶
 
-
-## 学习目标
-
-- 精通动态 SQL（`<if>` `<choose>` `<where>` `<set>` `<foreach>` `<trim>` `<sql>`）
-- 掌握一对一、一对多、多对多关联查询（`<association>` `<collection>`）
-- 理解延迟加载（懒加载）
-- 掌握一级缓存、二级缓存原理与配置
-- 熟练使用 PageHelper 分页插件
-- 完成带关联查询的博客实战
-
----
+> 主线：Day10 / 14 · 把 MyBatis 从"能 CRUD"推到"能写业务查询" → 上一篇 Day9 MyBatis 入门 / 下一篇 Day11 Spring 核心
+> 本篇解决：动态 SQL 拼不错、关联查询选对型（避开 N+1）、缓存知道什么时候会脏、分页不写错位置。
 
 ## 一、动态 SQL
 
-动态 SQL 是 MyBatis 的核心特性，可以根据条件动态拼接 SQL，避免在 Java 中手动拼接字符串。
+动态 SQL 就是"SQL 里的 if/for"。用它的唯一理由是：**条件可选**，而 Java 里拼字符串既难看又容易漏空格。
 
-### 1. `<if>` 条件判断
-
-**场景：** 多条件搜索，条件可选。
+### 1. `<if>` 与 test 表达式
 
 ```xml
-<select id="search" resultMap="userResultMap">
-    SELECT * FROM sys_user
-    WHERE 1 = 1
-    <if test="keyword != null and keyword != ''">
-        AND (username LIKE CONCAT('%', #{keyword}, '%')
-             OR nickname LIKE CONCAT('%', #{keyword}, '%'))
-    </if>
-    <if test="status != null">
-        AND status = #{status}
-    </if>
-    <if test="minAge != null">
-        AND age &gt;= #{minAge}
-    </if>
-    <if test="maxAge != null">
-        AND age &lt;= #{maxAge}
-    </if>
-</select>
-```
-
-> 💡 `WHERE 1=1` 是传统写法，后面可用 `<where>` 标签优化。
-> 💡 XML 中 `<` `>` 需转义为 `&lt;` `&gt;`，或使用 `<![CDATA[ ... ]]>`。
-
-**test 表达式常用写法：**
-
-| 场景 | 写法 |
-|------|------|
-| 字符串非空 | `test="name != null and name != ''"` |
-| 数字非空 | `test="age != null"` |
-| 集合非空 | `test="list != null and list.size() > 0"` |
-| 布尔判断 | `test="status == 1"` |
-| 字符串比较 | `test="type == 'admin'"`（**注意：字符串用单引号**） |
-| 逻辑与 | `test="a != null and b != null"` |
-| 逻辑或 | `test="a != null or b != null"` |
-
-> ⚠️ **常见坑**：`test="type == 'A'"` 中，如果 type 是 `Character` 类型，`'A'` 会被当作 char 比较；如果是 String 则正常。推荐用 `test='"A".equals(type)'` 更稳妥。
-
-### 2. `<where>` 智能处理 WHERE
-
-**问题：** 用 `<if>` 时，如果所有条件都不满足，`WHERE` 后无内容会报错；如果第一个条件满足，`AND` 开头也会报错。
-
-**解决：** `<where>` 标签自动处理：
-- 如果有条件，自动加 `WHERE`
-- 自动去掉开头多余的 `AND` / `OR`
-
-```xml
-<select id="search" resultMap="userResultMap">
+<select id="search" resultType="User">
     SELECT * FROM sys_user
     <where>
         <if test="keyword != null and keyword != ''">
             AND (username LIKE CONCAT('%', #{keyword}, '%')
                  OR nickname LIKE CONCAT('%', #{keyword}, '%'))
         </if>
-        <if test="status != null">
-            AND status = #{status}
-        </if>
-        <if test="minAge != null">
-            AND age &gt;= #{minAge}
-        </if>
+        <if test="status != null">AND status = #{status}</if>
+        <if test="minAge != null">AND age &gt;= #{minAge}</if>
     </where>
     ORDER BY id DESC
 </select>
 ```
 
-### 3. `<set>` 智能处理 UPDATE
+| 场景 | 写法 | 备注 |
+|---|---|---|
+| 字符串非空 | `test="name != null and name != ''"` | 两个条件都要写，`!= null` 不管空串 |
+| 数字非空 | `test="age != null"` | `age != 0` 会把 0 当"没填" |
+| 集合非空 | `test="ids != null and ids.size() > 0"` | 也可以用 `!ids.isEmpty()` |
+| 字符串比较 | `test="type == 'admin'"` | **单引号是字符/字符串字面量**，外层必须是双引号 |
+| 更稳的字符串比较 | `test='"admin".equals(type)'` | 避免 OGNL 把单字符当 `char` 比较 |
 
-**问题：** UPDATE 时，只想更新非空字段，但逗号处理麻烦。
+> ⚠️ XML 里 `<` `>` 要写成 `&lt;` `&gt;`，或用 `<![CDATA[ age >= #{minAge} ]]>`；`&` 要写 `&amp;`。
 
-**解决：** `<set>` 标签自动：
-- 加 `SET`
-- 去掉末尾多余的逗号
+### 2. `<where>` / `<set>` / `<trim>`：多余的 AND 和逗号去哪了
+
+> **💡 深挖：`<where>` 和 `<set>` 都只是 `<trim>` 的语法糖**
+> `WhereSqlNode extends TrimSqlNode`，构造时写死 `prefix="WHERE"`、`prefixOverrides="AND |OR |AND\n|OR\n|AND\t|OR\t"`；`SetSqlNode` 则是 `prefix="SET"`、`suffixOverrides=","`。
+> `TrimSqlNode.apply()` 的流程是：先让所有子节点拼出内容 → 去掉首尾空白 → 若**内容非空**才加 `prefix`，否则整段不输出 → 再检查开头是否命中 `prefixOverrides` 里的任一前缀（`|` 分隔，忽略大小写），命中就切掉 → 最后处理 `suffixOverrides`。
+> 两个关键推论：① **WHERE 只在有内容时才出现**，所以不会出现空 `WHERE`；② 只处理**开头/结尾**，夹在中间的 `AND` 一条都不会被吃掉。
+
+拿第一节那段 SQL 举例，三种入参的最终形态：
+
+```sql
+-- keyword="java", status=1, minAge=null
+SELECT * FROM sys_user WHERE (username LIKE ? OR nickname LIKE ?) AND status = ?
+
+-- keyword=null, status=null, minAge=20        ← 第一个 AND 被 cut 掉
+SELECT * FROM sys_user WHERE age >= ?
+
+-- 三个条件都为空                            ← prefix 不输出，WHERE 整个消失
+SELECT * FROM sys_user ORDER BY id DESC
+```
+
+`<set>` 同理（注意它**只在结尾**去逗号）：
 
 ```xml
 <update id="updateSelective">
     UPDATE sys_user
     <set>
-        <if test="username != null">username = #{username},</if>
         <if test="nickname != null">nickname = #{nickname},</if>
         <if test="age != null">age = #{age},</if>
-        <if test="email != null">email = #{email},</if>
-        <if test="phone != null">phone = #{phone},</if>
-        <if test="status != null">status = #{status},</if>
     </set>
     WHERE id = #{id}
 </update>
 ```
 
-> ⚠️ 如果所有条件都不满足，SQL 会变成 `UPDATE sys_user WHERE id = ?`，语法错误。应在 Service 层校验至少一个字段非空。
+```sql
+-- nickname=null, age=26
+UPDATE sys_user SET age = ? WHERE id = ?
+-- 全部为空 → 语法错误，Service 层必须拦住"一个字段都没传"的请求
+UPDATE sys_user WHERE id = ?
+```
 
-### 4. `<choose>` / `<when>` / `<otherwise>`
-
-**场景：** 多选一，类似 Java 的 `switch`。
+等价手写版（理解了这层，`<where>` 出问题就知道往哪查）：
 
 ```xml
-<select id="findByCondition" resultMap="userResultMap">
+<trim prefix="WHERE" prefixOverrides="AND |OR ">
+    <if test="status != null">AND status = #{status}</if>
+</trim>
+
+<trim prefix="SET" suffixOverrides=",">
+    <if test="age != null">age = #{age},</if>
+</trim>
+```
+
+> 💡 书写约定：`AND` 统一写在**每个条件开头**，而不是结尾。这样 `<where>`/`<trim>` 的 `prefixOverrides` 才管得着；写在结尾的话，最后一个条件为真时 SQL 会以悬空 `AND` 收尾。
+
+### 3. `<choose>` / `<when>` / `<otherwise>`
+
+只命中一个分支，等价 Java 的 `switch`：
+
+```xml
+<select id="findByCondition" resultType="User">
     SELECT * FROM sys_user
     <where>
         <choose>
-            <when test="id != null">
-                AND id = #{id}
-            </when>
-            <when test="username != null and username != ''">
-                AND username = #{username}
-            </when>
-            <when test="email != null and email != ''">
-                AND email = #{email}
-            </when>
-            <otherwise>
-                AND status = 1
-            </otherwise>
+            <when test="id != null">AND id = #{id}</when>
+            <when test="username != null and username != ''">AND username = #{username}</when>
+            <otherwise>AND status = 1</otherwise>
         </choose>
     </where>
 </select>
 ```
 
-### 5. `<foreach>` 遍历集合
+### 4. `<foreach>`：IN、批量插入、批量更新
 
-**场景：** IN 查询、批量插入、批量删除。
-
-**批量删除：**
 ```xml
-<delete id="deleteBatch">
-    DELETE FROM sys_user WHERE id IN
-    <foreach collection="ids" item="id" open="(" separator="," close=")">
-        #{id}
-    </foreach>
-</delete>
-```
+<!-- ① IN 查询 -->
+<select id="findByIds" resultType="User">
+    SELECT * FROM sys_user WHERE id IN
+    <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+</select>
 
-**批量插入：**
-```xml
+<!-- ② 多行 INSERT：一条 SQL 插入 N 行，比循环单条插入快一个数量级 -->
 <insert id="batchInsert">
-    INSERT INTO sys_user(username, password, nickname, age, email)
-    VALUES
+    INSERT INTO sys_user(username, password, nickname) VALUES
     <foreach collection="users" item="u" separator=",">
-        (#{u.username}, #{u.password}, #{u.nickname}, #{u.age}, #{u.email})
+        (#{u.username}, #{u.password}, #{u.nickname})
     </foreach>
+</insert>
+
+<!-- ③ 批量更新（MySQL 的 ON DUPLICATE KEY，需要唯一键） -->
+<insert id="batchUpsert">
+    INSERT INTO sys_user(id, username, nickname) VALUES
+    <foreach collection="users" item="u" separator=",">
+        (#{u.id}, #{u.username}, #{u.nickname})
+    </foreach>
+    ON DUPLICATE KEY UPDATE nickname = VALUES(nickname)
 </insert>
 ```
 
-**IN 查询 + 其他条件：**
-```xml
-<select id="findByIds" resultMap="userResultMap">
-    SELECT * FROM sys_user
-    WHERE id IN
-    <foreach collection="ids" item="id" open="(" separator="," close=")">
-        #{id}
-    </foreach>
-    <if test="status != null">
-        AND status = #{status}
-    </if>
-</select>
-```
+| 属性 | 作用 |
+|---|---|
+| `collection` | 要遍历的集合名：`@Param` 名，或无注解时的 `list` / `array` |
+| `item` | 迭代变量名，元素是对象时用 `#{item.属性}` |
+| `index` | List 是下标，Map 是 key |
+| `open` / `close` / `separator` | 包裹符号与分隔符 |
 
-**`<foreach>` 属性：**
+> ⚠️ `collection` 命名规则：有 `@Param("ids")` 就写 `ids`；没有 `@Param` 时 List 写 `list`、数组写 `array`。别混着记——混着写的典型报错是 `Parameter 'ids' not found. Available parameters are [collection, list]`。
 
-| 属性 | 说明 |
-|------|------|
-| `collection` | 要遍历的集合，`@Param` 指定的名或 `list`/`array` |
-| `item` | 每次迭代的元素名 |
-| `index` | 索引（List 是下标，Map 是 key） |
-| `open` | 开始符号 |
-| `close` | 结束符号 |
-| `separator` | 分隔符 |
-
-> ⚠️ **collection 命名规则**：
-> - 用 `@Param("ids")` → `collection="ids"`
-> - 不用 `@Param`，List → `collection="list"`
-> - 不用 `@Param`，数组 → `collection="array"`
-> - 强烈推荐用 `@Param` 命名，避免混乱。
-
-### 6. `<trim>` 自定义前后缀
-
-`<where>` 和 `<set>` 本质是 `<trim>` 的封装。
+### 5. `<sql>` / `<include>` / `<bind>`
 
 ```xml
-<!-- 等价于 <where> -->
-<trim prefix="WHERE" prefixOverrides="AND |OR ">
-    <if test="status != null">AND status = #{status}</if>
-    <if test="keyword != null">AND nickname LIKE #{keyword}</if>
-</trim>
+<sql id="baseColumns">id, username, nickname, age, email, status, create_time</sql>
 
-<!-- 等价于 <set> -->
-<trim prefix="SET" suffixOverrides=",">
-    <if test="nickname != null">nickname = #{nickname},</if>
-    <if test="age != null">age = #{age},</if>
-</trim>
-```
-
-### 7. `<sql>` 与 `<include>`
-
-**抽取可复用 SQL 片段：**
-
-```xml
-<!-- 定义 -->
-<sql id="baseColumns">
-    id, username, password, nickname, age, email, phone, status, create_time, update_time
-</sql>
-
-<sql id="conditionWhere">
+<sql id="pageCondition">
     <where>
         <if test="keyword != null and keyword != ''">
-            AND nickname LIKE CONCAT('%', #{keyword}, '%')
+            AND (username LIKE CONCAT('%', #{keyword}, '%')
+                 OR nickname LIKE CONCAT('%', #{keyword}, '%'))
         </if>
-        <if test="status != null">
-            AND status = #{status}
-        </if>
+        <if test="status != null">AND status = #{status}</if>
     </where>
 </sql>
 
-<!-- 引用 -->
-<select id="findById" resultMap="userResultMap">
-    SELECT <include refid="baseColumns"/>
-    FROM sys_user
-    WHERE id = #{id}
-</select>
-
-<select id="findByPage" resultMap="userResultMap">
-    SELECT <include refid="baseColumns"/>
-    FROM sys_user
-    <include refid="conditionWhere"/>
-    ORDER BY id DESC
+<select id="findByPage" resultType="User">
+    SELECT <include refid="baseColumns"/> FROM sys_user
+    <include refid="pageCondition"/>
+    ORDER BY id DESC LIMIT #{size} OFFSET #{offset}
 </select>
 ```
 
-**`<include>` 传参：**
-```xml
-<sql id="orderBy">
-    ORDER BY ${column} ${direction}
-</sql>
-
-<select id="findAll">
-    SELECT * FROM sys_user
-    <include refid="orderBy">
-        <property name="column" value="id"/>
-        <property name="direction" value="DESC"/>
-    </include>
-</select>
-```
-
-### 8. `<bind>` 变量绑定
-
-**场景：** 模糊查询时统一处理 `%`。
+`<bind>` 把表达式算成一个变量，适合把 `%` 拼装逻辑收进 XML：
 
 ```xml
-<select id="search" resultMap="userResultMap">
+<select id="search" resultType="User">
     <bind name="pattern" value="'%' + keyword + '%'"/>
-    SELECT * FROM sys_user
-    WHERE nickname LIKE #{pattern}
+    SELECT * FROM sys_user WHERE nickname LIKE #{pattern}
 </select>
 ```
 
-> 💡 比 `CONCAT('%', #{keyword}, '%')` 更灵活，可用于复杂表达式。
-
-### 9. `<script>` 注解中动态 SQL
-
-如果不想写 XML，可用 `<script>` 在注解中写动态 SQL：
-
-```java
-@Select("<script>" +
-        "SELECT * FROM sys_user " +
-        "<where>" +
-        "  <if test='keyword != null'>AND nickname LIKE CONCAT('%', #{keyword}, '%')</if>" +
-        "  <if test='status != null'>AND status = #{status}</if>" +
-        "</where>" +
-        "</script>")
-List<User> search(@Param("keyword") String keyword, @Param("status") Integer status);
-```
-
-> ⚠️ 复杂的动态 SQL 还是推荐 XML，注解只适合简单场景。
-
----
+> 💡 想把"列表"和"总数"两条 SQL 的 `where` 完全复用，就把条件抽成上面这种 `<sql>` 片段——**改一处两处同时生效**，这是它最大的价值，而不是"少写几个字"。
 
 ## 二、关联查询
 
-关联查询是 MyBatis 的重点，涉及多表 JOIN 或分步查询。
-
-### 1. 数据准备
+### 1. 表与实体
 
 ```sql
--- 分类表
 CREATE TABLE category (
-    id BIGINT PRIMARY KEY AUTO_INCREMENT,
-    name VARCHAR(50) NOT NULL,
-    sort INT DEFAULT 0,
-    create_time DATETIME DEFAULT CURRENT_TIMESTAMP
+    id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(50) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 文章表
 CREATE TABLE article (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
-    title VARCHAR(200) NOT NULL,
-    content LONGTEXT NOT NULL,
-    summary VARCHAR(500),
-    user_id BIGINT NOT NULL,
-    category_id BIGINT,
-    views INT DEFAULT 0,
-    status TINYINT DEFAULT 1,
+    title VARCHAR(200) NOT NULL, content LONGTEXT NOT NULL, summary VARCHAR(500),
+    user_id BIGINT NOT NULL, category_id BIGINT,
+    views INT DEFAULT 0, status TINYINT DEFAULT 1,
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 评论表
 CREATE TABLE comment (
-    id BIGINT PRIMARY KEY AUTO_INCREMENT,
-    article_id BIGINT NOT NULL,
-    user_id BIGINT NOT NULL,
-    content VARCHAR(1000) NOT NULL,
+    id BIGINT PRIMARY KEY AUTO_INCREMENT, article_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL, content VARCHAR(1000) NOT NULL,
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 标签表 + 中间表
 CREATE TABLE tag (
-    id BIGINT PRIMARY KEY AUTO_INCREMENT,
-    name VARCHAR(50) NOT NULL UNIQUE
+    id BIGINT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(50) NOT NULL UNIQUE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE article_tag (
-    article_id BIGINT NOT NULL,
-    tag_id BIGINT NOT NULL,
-    PRIMARY KEY (article_id, tag_id)
+    article_id BIGINT NOT NULL, tag_id BIGINT NOT NULL, PRIMARY KEY (article_id, tag_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-### 2. 实体类设计
-
-**Article 实体（含关联对象）：**
 ```java
-package com.example.entity;
-
-import java.time.LocalDateTime;
-import java.util.List;
-
 public class Article {
     private Long id;
     private String title;
-    private String content;
-    private String summary;
     private Long userId;
-    private Long categoryId;
-    private Integer views;
-    private Integer status;
-    private LocalDateTime createTime;
-
-    // 一对一：文章作者
-    private User author;
-    // 一对一：文章分类
-    private Category category;
-    // 一对多：文章评论
-    private List<Comment> comments;
-    // 多对多：文章标签
-    private List<Tag> tags;
-
-    // getter/setter 省略
-    // ...
+    // 关联对象：一次查询里能带出来什么，就取决于这里的字段
+    private User author;              // 多对一
+    private Category category;        // 多对一
+    private List<Comment> comments;   // 一对多
+    private List<Tag> tags;           // 多对多
+    // 省略 getter/setter
 }
 ```
 
-**Category、Comment、Tag 实体类似，略。**
+### 2. 多对一：`<association>` 的两种实现
 
-### 3. 一对一：`<association>`
-
-**场景：** 查询文章及其作者。
-
-**方式一：嵌套结果（JOIN 一次查出）**
+**方式 A：嵌套结果（一条 JOIN）**
 
 ```xml
 <resultMap id="articleWithAuthorMap" type="Article">
     <id column="id" property="id"/>
     <result column="title" property="title"/>
-    <result column="content" property="content"/>
     <result column="create_time" property="createTime"/>
-
-    <!-- 一对一：author -->
     <association property="author" javaType="User">
         <id column="u_id" property="id"/>
         <result column="u_username" property="username"/>
         <result column="u_nickname" property="nickname"/>
-        <result column="u_avatar" property="avatar"/>
     </association>
 </resultMap>
 
 <select id="findArticleWithAuthor" resultMap="articleWithAuthorMap">
-    SELECT a.id, a.title, a.content, a.create_time,
-           u.id AS u_id, u.username AS u_username,
-           u.nickname AS u_nickname, u.avatar AS u_avatar
+    SELECT a.id, a.title, a.create_time,
+           u.id AS u_id, u.username AS u_username, u.nickname AS u_nickname
     FROM article a
     LEFT JOIN sys_user u ON a.user_id = u.id
     WHERE a.id = #{id}
 </select>
 ```
 
-**方式二：嵌套查询（分步查询，可懒加载）**
+> ⚠️ 两表都有 `id`/`create_time` 时**必须起别名**（`u_id`），否则后一列覆盖前一列，作者就变成文章自己的 id。这是关联查询最高频的错。
+
+**方式 B：嵌套查询（主表一条 + 关联表 N 条）**
 
 ```xml
 <resultMap id="articleWithAuthorLazyMap" type="Article">
     <id column="id" property="id"/>
     <result column="title" property="title"/>
     <result column="user_id" property="userId"/>
-
-    <!-- column 是传给子查询的参数，select 是子查询的语句 id -->
+    <!-- column=传给子查询的参数，select=子查询语句 id（namespace.id） -->
     <association property="author"
                  column="user_id"
                  select="com.example.dao.UserMapper.findById"
@@ -430,41 +266,28 @@ public class Article {
 </select>
 ```
 
-**UserMapper 中：**
-```xml
-<select id="findById" resultMap="userResultMap">
-    SELECT * FROM sys_user WHERE id = #{id}
-</select>
-```
+> **💡 深挖：嵌套结果 vs 嵌套查询，本质是"一次大 SQL"换"N+1 次往返"**
+> 嵌套结果：`article LEFT JOIN sys_user`，一次往返拿到全部数据，代价是**表越大 JOIN 越贵**，且一对多时会膨胀成笛卡尔积（1 篇文章 × 3 标签 × 4 评论 = 12 行），要靠 `<id>` 告诉 MyBatis "这 12 行是同一个对象"，再由它合并去重。
+> 嵌套查询：主查询返回 N 行，再为每行发一条子查询 → **N+1 条 SQL**。列表页 20 条就是 21 次网络往返，即使每次 1ms，光链路就 20ms+；如果循环里访问关联属性（`for (Article a : list) a.getAuthor().getNickname()`），N+1 必然发生。
+> 选型口诀：**列表/分页页 → 嵌套结果（或干脆只查 VO 平铺字段）；详情页（1 条主记录）→ 嵌套查询 + 懒加载**，因为详情页 N=1，N+1 退化成 2 条 SQL，反而比一个大 JOIN 便宜，还能享受"没用到就不查"。
 
-**对比：**
-
-| 方式 | 特点 | 适用 |
-|------|------|------|
-| 嵌套结果（JOIN） | 一次查询，SQL 复杂 | 关联数据固定 |
-| 嵌套查询（分步） | 多次查询，可懒加载 | 关联数据按需加载 |
-
-### 4. 一对多：`<collection>`
-
-**场景：** 查询文章及其所有评论。
+### 3. 一对多：`<collection>`
 
 ```xml
 <resultMap id="articleWithCommentsMap" type="Article">
     <id column="id" property="id"/>
     <result column="title" property="title"/>
-
     <collection property="comments" ofType="Comment">
         <id column="c_id" property="id"/>
         <result column="c_content" property="content"/>
-        <result column="c_create_time" property="createTime"/>
         <result column="c_user_id" property="userId"/>
+        <result column="c_create_time" property="createTime"/>
     </collection>
 </resultMap>
 
 <select id="findArticleWithComments" resultMap="articleWithCommentsMap">
     SELECT a.id, a.title,
-           c.id AS c_id, c.content AS c_content,
-           c.create_time AS c_create_time, c.user_id AS c_user_id
+           c.id AS c_id, c.content AS c_content, c.user_id AS c_user_id, c.create_time AS c_create_time
     FROM article a
     LEFT JOIN comment c ON a.id = c.article_id
     WHERE a.id = #{id}
@@ -472,30 +295,14 @@ public class Article {
 </select>
 ```
 
-> ⚠️ `<collection>` 的 `ofType` 是集合元素类型，不能写 `javaType`。
+> ⚠️ 集合元素类型用 `ofType`（不是 `javaType`）；`<collection>` 里的 `<id>` 也必须写，否则同一评论会出现多次。分步查询版把 `javaType` 换成 `ofType`，其余与 `association` 一致（`column="id"`、`select="...CommentMapper.findByArticleId"`）。
 
-**分步查询：**
-```xml
-<resultMap id="articleWithCommentsLazyMap" type="Article">
-    <id column="id" property="id"/>
-    <result column="title" property="title"/>
-    <collection property="comments"
-                column="id"
-                select="com.example.dao.CommentMapper.findByArticleId"
-                fetchType="lazy"/>
-</resultMap>
-```
+### 4. 多对多：靠中间表
 
-### 5. 多对多：中间表关联
-
-**场景：** 查询文章及其所有标签。
-
-**嵌套结果：**
 ```xml
 <resultMap id="articleWithTagsMap" type="Article">
     <id column="id" property="id"/>
     <result column="title" property="title"/>
-
     <collection property="tags" ofType="Tag">
         <id column="t_id" property="id"/>
         <result column="t_name" property="name"/>
@@ -511,283 +318,167 @@ public class Article {
 </select>
 ```
 
-**分步查询：**
-```xml
-<resultMap id="articleWithTagsLazyMap" type="Article">
-    <id column="id" property="id"/>
-    <result column="title" property="title"/>
-    <collection property="tags"
-                column="id"
-                select="com.example.dao.TagMapper.findByArticleId"
-                fetchType="lazy"/>
-</resultMap>
-```
+### 5. 三种关联的选型对照
 
-**TagMapper：**
-```xml
-<select id="findByArticleId" resultType="Tag">
-    SELECT t.* FROM tag t
-    INNER JOIN article_tag at ON t.id = at.tag_id
-    WHERE at.article_id = #{articleId}
-</select>
-```
+| 场景 | 写法 | 注意 |
+|---|---|---|
+| 列表页要显示作者昵称 | **不要用 association**，直接 `resultType` 平铺成 VO 的 `authorNickname` | 少一次对象组装，SQL 可控 |
+| 详情页要完整作者对象 | 嵌套查询 + `fetchType="lazy"` | N=1，懒加载收益最大 |
+| 一篇文章的评论列表 | `<collection>` + JOIN | 必须写 `<id>`；数据量大就分页，别一次全查 |
+| 多标签展示 | JOIN + `GROUP_CONCAT` 成字符串，或在 Service 里二次查询 | 避免 JOIN 三个以上表导致的笛卡尔积爆炸 |
+| 需要"每个分类下最新 3 篇文章" | 用窗口函数或分步查询 | `collection` + LIMIT 在 MyBatis 里做不到（`LIMIT` 是全局的） |
 
-### 6. 多重关联
+### 6. `resultMap` 的自动映射：三个级别与两个开关
 
-**场景：** 文章 + 作者 + 分类 + 标签。
+写了 `<resultMap>` 就等于放弃自动映射？不是。`<resultMap>` 里没声明的列，MyBatis 仍会按"列名 → 属性名"尝试自动填，规则由两个全局开关控制：
 
-```xml
-<resultMap id="articleDetailMap" type="Article">
-    <id column="id" property="id"/>
-    <result column="title" property="title"/>
-    <result column="content" property="content"/>
-    <result column="summary" property="summary"/>
-    <result column="views" property="views"/>
-    <result column="create_time" property="createTime"/>
-
-    <!-- 作者 -->
-    <association property="author" javaType="User">
-        <id column="u_id" property="id"/>
-        <result column="u_username" property="username"/>
-        <result column="u_nickname" property="nickname"/>
-        <result column="u_avatar" property="avatar"/>
-    </association>
-
-    <!-- 分类 -->
-    <association property="category" javaType="Category">
-        <id column="c_id" property="id"/>
-        <result column="c_name" property="name"/>
-    </association>
-
-    <!-- 标签 -->
-    <collection property="tags" ofType="Tag">
-        <id column="t_id" property="id"/>
-        <result column="t_name" property="name"/>
-    </collection>
-</resultMap>
-
-<select id="findArticleDetail" resultMap="articleDetailMap">
-    SELECT a.id, a.title, a.content, a.summary, a.views, a.create_time,
-           u.id AS u_id, u.username AS u_username,
-           u.nickname AS u_nickname, u.avatar AS u_avatar,
-           c.id AS c_id, c.name AS c_name,
-           t.id AS t_id, t.name AS t_name
-    FROM article a
-    LEFT JOIN sys_user u ON a.user_id = u.id
-    LEFT JOIN category c ON a.category_id = c.id
-    LEFT JOIN article_tag at ON a.id = at.article_id
-    LEFT JOIN tag t ON at.tag_id = t.id
-    WHERE a.id = #{id}
-</select>
-```
-
-> ⚠️ **注意**：JOIN 多表时会产生笛卡尔积，一篇文章有 3 个标签会返回 3 行，MyBatis 会自动合并。数据量大时性能差，考虑分步查询。
-
----
-
-## 三、延迟加载
-
-### 1. 什么是延迟加载
-
-延迟加载（懒加载）：**用到关联数据时才查询**，不用则不查，节省资源。
-
-**开启配置：**
 ```xml
 <settings>
-    <setting name="lazyLoadingEnabled" value="true"/>
-    <setting name="aggressiveLazyLoading" value="false"/>
-    <!-- 按需加载指定属性，而不是加载对象就查所有 -->
-    <setting name="lazyLoadTriggerMethods" value=""/>
+    <!-- NONE: 只用 resultMap 里手写的映射；PARTIAL(默认): 自动映射没有嵌套映射的字段；FULL: 连嵌套的都自动映射 -->
+    <setting name="autoMappingBehavior" value="PARTIAL"/>
+    <!-- 查询结果里有列在实体里找不到对应属性时怎么办：NONE(默认，忽略) / WARNING / FAIL -->
+    <setting name="autoMappingUnknownColumnBehavior" value="WARNING"/>
 </settings>
 ```
 
-**配置说明：**
-- `lazyLoadingEnabled=true`：开启全局延迟加载
-- `aggressiveLazyLoading=false`：按需加载（3.4.1+ 默认 false）
-- `lazyLoadTriggerMethods`：触发加载的方法（如 `equals`、`hashCode`、`toString`），设置为空避免误触发
+| 级别 | 效果 | 什么时候用 |
+|---|---|---|
+| `NONE` | 只有 `<result>` 显式声明的属性才被赋值 | 列名和属性名完全对不上、又不想改全局 `mapUnderscoreToCamelCase` |
+| `PARTIAL` | 自动映射"没有嵌套结果"的列，`association`/`collection` 内的不自动映射 | **默认值，最常用**；配合 `mapUnderscoreToCamelCase=true` 基本能覆盖 90% 的查询 |
+| `FULL` | 嵌套的关联对象也尝试自动映射 | 列名命名非常规范时可用，但容易"映射到不该映射的列" |
 
-### 2. 局部控制
+两个排查利器：
 
-用 `fetchType` 覆盖全局配置：
+- `autoMappingUnknownColumnBehavior=WARNING`：SQL 里多查了一列而实体没有该属性时，日志会警告。**这条能救命**——它专治"我明明写了 `create_time`，属性里却是 null"这类拼写/别名错误。
+- `<resultMap>` 里的 `autoMapping="false"`：局部关掉自动映射，只保留手写的那几个字段。适合"故意不加载某些列"的场景。
+
+`<resultMap>` 的复用也有讲究：
 
 ```xml
-<!-- 即使全局关闭，这个也懒加载 -->
-<association property="author" column="user_id"
-             select="com.example.dao.UserMapper.findById"
-             fetchType="lazy"/>
+<!-- 公共部分抽出来 -->
+<resultMap id="baseMap" type="Article">
+    <id column="id" property="id"/>
+    <result column="title" property="title"/>
+    <result column="create_time" property="createTime"/>
+</resultMap>
 
-<!-- 即使全局开启，这个也立即加载 -->
-<collection property="tags" column="id"
-            select="com.example.dao.TagMapper.findByArticleId"
-            fetchType="eager"/>
+<!-- extends 继承，只补关联对象 -->
+<resultMap id="detailMap" type="Article" extends="baseMap">
+    <association property="author" javaType="User" columnPrefix="u_">
+        <id column="id" property="id"/>
+        <result column="username" property="username"/>
+    </association>
+</resultMap>
 ```
 
-### 3. 测试延迟加载
+`columnPrefix="u_"` 会自动把子标签里的 `column="id"` 拼成 `u_id` 参与匹配。因此 SQL 里别名统一加前缀（`u_id`、`u_username`），`resultMap` 就只写干净的名字——**列别名与 `columnPrefix` 成对使用**，是避免"同名列覆盖"最省事的写法。
+
+> **💡 深挖：什么时候 `resultMap` 必须手写，光靠 `resultType` 不行**
+> 只有三种情况必须手写：① 结构嵌套（`association`/`collection`/`discriminator`），`resultType` 是平铺的，表达不了"一篇文章下有多个评论"；② 列名与属性名的关系**线性规则覆盖不到**（比如库里叫 `nick`、实体内叫 `displayName`，驼峰转换救不了）；③ 需要在映射时立刻执行类型转换（`typeHandler`、`jdbcType`）。
+> 其余一律 `resultType` + `mapUnderscoreToCamelCase=true`。判断标准一句话：**能写成"每个属性恰好对应一列"的，用 `resultType`；出现"一列/多行合成为一个属性"的，才用 `resultMap`。** 反过来，很多人一上来就手写 `resultMap` 把每一列都列出来，结果新增字段忘了同步，属性永远为 null —— 这是可维护性上最典型的自伤。
+
+## 三、延迟加载
+
+```xml
+<settings>
+    <!-- 全局开启懒加载：关联对象第一次被访问时才发 SQL -->
+    <setting name="lazyLoadingEnabled" value="true"/>
+    <!-- 关掉"访问任一属性就加载全部懒加载属性"的激进模式 -->
+    <setting name="aggressiveLazyLoading" value="false"/>
+    <!-- 默认触发全量加载的方法列表，建议剔除 toString，否则打日志就触发 N+1 -->
+    <setting name="lazyLoadTriggerMethods" value="equals,clone,hashCode"/>
+</settings>
+```
+
+局部用 `fetchType` 覆盖全局：`fetchType="lazy"` 强制懒、`fetchType="eager"` 强制立即。
 
 ```java
 try (SqlSession session = MyBatisUtil.openSession()) {
     ArticleMapper mapper = session.getMapper(ArticleMapper.class);
-    Article article = mapper.findArticleWithAuthorLazy(1L);
-    System.out.println("只查了文章：" + article.getTitle());
-    // 此时不会查询 user
+    Article a = mapper.findArticleWithAuthorLazy(1L);
+    System.out.println("只查了文章：" + a.getTitle());     // 此刻只有 1 条 SQL
 
-    System.out.println("作者：" + article.getAuthor().getNickname());
-    // 此时才触发查询 user
+    System.out.println("作者：" + a.getAuthor().getNickname());  // 此刻才发第 2 条 SQL
 }
 ```
 
-**日志观察：**
-```
-==>  Preparing: SELECT id, title, user_id FROM article WHERE id = ?
-==> Parameters: 1(Long)
-<==      Total: 1
-只查了文章：Java 入门
-==>  Preparing: SELECT * FROM sys_user WHERE id = ?
-==> Parameters: 1(Long)
-<==      Total: 1
-作者：管理员
-```
+控制台能看到两条 `==> Preparing`，中间夹着你的第一条打印——这就是懒加载生效的证据。
 
-### 4. 延迟加载的注意事项
+**四个必须知道的坑：**
 
-- 延迟加载依赖 **SqlSession 未关闭**，如果 Session 关闭后再访问关联属性会报错
-- Web 环境下需配置 `OpenSessionInViewFilter`（Day13 详解）
-- 或改为立即加载，避免踩坑
-
----
+1. **Session 关闭后再访问关联属性** → `ExecutorException: Executor was closed.`。因为懒加载需要 `SqlSession` 还活着去发 SQL。
+   → 修法：`OpenSessionInViewFilter`（Web 环境，Day13）、或用嵌套结果一次查完、或在 Session 内就 `.getAuthor()` 触发出数据。
+2. **`toString()` 触发全量加载**：打印一个代理对象，MyBatis 发现 `toString` 在 `lazyLoadTriggerMethods` 里，会把所有懒加载属性全查一遍。日志框架打印参数时同样会踩到。
+3. **序列化也触发**：把懒加载对象丢给 JSON 序列化（Spring MVC 返回 JSON）等于把所有关联查一遍，和"懒加载"初衷相反。→ 接口层用 VO，别直接返回实体。
+4. **懒加载不是免费**：它把"一次大 SQL"换成"多次小 SQL"，高并发下对连接池压力更大（每次都要借还连接）。低延迟要求下，一条 JOIN 常常更快。
 
 ## 四、缓存
 
-### 1. 一级缓存（SqlSession 级）
+### 1. 一级缓存：`SqlSession` 级，默认开
 
-**特点：**
-- 默认开启，无需配置
-- 作用范围：同一个 `SqlSession`
-- 同一 SQL、同一参数，第二次直接走缓存
-- Session 关闭或 commit/rollback 后缓存清空
+同一个 `SqlSession`、同一条语句、同样的参数、同样的分页参数 → 第二次直接返回缓存对象（**同一个对象引用**）：
 
-**测试：**
 ```java
 try (SqlSession session = MyBatisUtil.openSession()) {
     UserMapper mapper = session.getMapper(UserMapper.class);
     User u1 = mapper.findById(1L);
     User u2 = mapper.findById(1L);
-    System.out.println(u1 == u2); // true（同一对象）
+    System.out.println(u1 == u2);   // true
 }
 ```
-日志只输出一次 SQL。
 
-**缓存失效场景：**
-- 不同 SqlSession
-- 执行了增删改（commit）
-- 手动 `session.clearCache()`
-- 查询条件不同
-- 执行了 `flushCache=true` 的查询
+> **💡 深挖：一级缓存的 key 与失效时机**
+> 实现在 `BaseExecutor`，字段 `PerpetualCache localCache`。`query()` 先构造 `CacheKey`：由 `MappedStatement.id`、`RowBounds` 的 offset/limit、**最终 SQL 文本**、以及每个参数的 `toString()` 拼成。所以"参数值变了"就等于 key 变了，缓存自然不命中。
+> 失效时机只有四类：① 执行 `insert`/`update`/`delete` —— `BaseExecutor.update()` 里直接 `clearLocalCache()`，**写完立刻清，不等提交**；② `commit()`/`rollback()` —— `BaseExecutor.commit()` 第一行就是 `clearLocalCache()`；③ 手动 `session.clearCache()`；④ 语句上标了 `flushCache="true"`（`<select>` 默认 false，增删改默认 true）。
+> 所以：① 换个 `SqlSession` 就没有缓存（不同 `BaseExecutor` 实例）；② 只要这个 Session 里发生过任何写操作，之前查的全清空；③ 想在同 Session 里强制读最新值，`clearCache()` 比关缓存靠谱。
 
-### 2. 二级缓存（Mapper 级）
+### 2. 二级缓存：Mapper（namespace）级，需要显式开
 
-**特点：**
-- 需手动开启
-- 作用范围：同一 namespace（Mapper）
-- 跨 SqlSession 共享
-- 实体需实现 `Serializable`
+开启要**同时**满足四个条件，缺一个都不生效：
 
-**配置：**
+1. 全局 `cacheEnabled=true`（默认就是 true，一般不用管）；
+2. 该 Mapper XML 里写了 `<cache/>`（或接口上加 `@CacheNamespace`）；
+3. 实体类实现 `java.io.Serializable`（`readOnly=false` 时要序列化副本；`readOnly=true` 不需要）；
+4. **同一个 `SqlSessionFactory` + 同一个 namespace**，并且触发写入的那个 Session **commit 或 close 之后**，缓存才对其他 Session 可见。
 
-**（1）全局开启（默认 true）：**
-```xml
-<settings>
-    <setting name="cacheEnabled" value="true"/>
-</settings>
-```
-
-**（2）Mapper 中声明：**
 ```xml
 <mapper namespace="com.example.dao.UserMapper">
-    <cache eviction="LRU"
-           flushInterval="60000"
-           size="512"
-           readOnly="true"/>
+    <cache eviction="LRU" flushInterval="60000" size="512" readOnly="true"/>
     <!-- ... -->
 </mapper>
 ```
 
-**`<cache>` 属性：**
+| 属性 | 含义 | 取值/默认 |
+|---|---|---|
+| `eviction` | 回收策略 | `LRU`（默认）/ `FIFO` / `SOFT` / `WEAK` |
+| `flushInterval` | 定时清空间隔（毫秒） | 不配则只在写操作时清 |
+| `size` | 最多缓存多少个结果对象 | 默认 1024 |
+| `readOnly` | `true` 返回同一实例（快、调用方改它会污染缓存）；`false` 返回反序列化副本（安全、慢） | `false` |
 
-| 属性 | 说明 | 可选值 |
-|------|------|--------|
-| eviction | 回收策略 | LRU（默认）、FIFO、SOFT、WEAK |
-| flushInterval | 刷新间隔（毫秒） | 默认无，仅调用时刷新 |
-| size | 最多缓存对象数 | 默认 1024 |
-| readOnly | 只读 | true 返回同一对象（快，不安全）；false 返回副本（安全，慢） |
+单条语句可以覆盖：`<select useCache="false">`（不进二级缓存）、`<insert flushCache="false">`（写完不清缓存，危险，慎用）。
 
-**（3）实体实现 Serializable：**
-```java
-public class User implements Serializable {
-    private static final long serialVersionUID = 1L;
-    // ...
-}
-```
+> **💡 深挖：为什么说"分布式环境下二级缓存是个坑"**
+> 二级缓存默认是**进程内内存**（`PerpetualCache` 里一个 `HashMap`）。三台机器各有一份，请求打到 A 改了 `user` 表并清了 A 的缓存，B、C 上的缓存仍是旧值 —— 读到脏数据，而且**没有任何机制会通知它们**。
+> 第二个坑是**跨 namespace 不联动**：`ArticleMapper` 的缓存里存了从 JOIN 出来的作者昵称，`UserMapper` 更新了用户表只会清 `UserMapper` 的缓存，`ArticleMapper` 那份脏数据继续存活到超时。
+> 第三个坑是**事务可见性**：`TransactionalCache` 把写入推迟到 commit，如果一个事务里查完不提交就 close，另一个 Session 可能读到未提交前的旧值，排查起来极难。
+> 结论：单机 + 只读字典表（省份、分类）可以用；多实例部署要么关掉，要么换 Redis 二级缓存（`mybatis-redis` / 自己实现 `Cache` 接口），并且接受"最终一致"。
 
-**（4）单个语句控制：**
-```xml
-<!-- 禁用二级缓存 -->
-<select id="findById" useCache="false" ...>
+### 3. 一级 vs 二级
 
-<!-- 执行后清空缓存 -->
-<insert id="insert" flushCache="true" ...>
-```
+| 维度 | 一级缓存 | 二级缓存 |
+|---|---|---|
+| 作用域 | 一个 `SqlSession` | 一个 namespace（跨 Session） |
+| 是否默认开 | 开 | 关（要 `<cache/>`） |
+| 存哪 | 内存（`PerpetualCache`） | 内存，可换实现 |
+| 写入可见时机 | 立即 | 该 Session commit/close 后 |
+| 失效触发 | 任意写操作、`clearCache()`、换 Session | 同 namespace 的写操作、超时、`flushCache` |
+| 典型用途 | 同一次请求里的重复查询 | 几乎不用（分布式下建议关掉换 Redis） |
 
-**测试：**
-```java
-// 第一个 Session
-try (SqlSession s1 = MyBatisUtil.openSession()) {
-    UserMapper m1 = s1.getMapper(UserMapper.class);
-    m1.findById(1L); // 查数据库
-}
+> ⚠️ 现代项目的主流做法是：**一级缓存留着（免费），二级缓存关掉，热点数据交给 Redis 显式管**。因为 Redis 的失效是集中式的、可控的，而二级缓存是"每台机器各说各话"。
 
-// 第二个 Session
-try (SqlSession s2 = MyBatisUtil.openSession()) {
-    UserMapper m2 = s2.getMapper(UserMapper.class);
-    m2.findById(1L); // 走二级缓存，不查库
-}
-```
+## 五、PageHelper 分页
 
-### 3. 一级 vs 二级缓存
-
-| 特性 | 一级缓存 | 二级缓存 |
-|------|----------|----------|
-| 范围 | SqlSession | Mapper（namespace） |
-| 默认 | 开启 | 关闭 |
-| 跨 Session | ❌ | ✅ |
-| 失效 | commit/rollback/close | 增删改/超时 |
-| 存储 | 内存 | 内存/可配第三方 |
-| 适用 | 同会话重复查询 | 跨会话热点数据 |
-
-### 4. 缓存的坑
-
-- **多表关联**：更新了 user 表，article 的关联缓存不会自动失效，导致脏数据
-- **分布式环境**：多台服务器各自缓存，数据不一致
-- **建议**：简单查询可用缓存，复杂关联慎用，生产环境常用 Redis 替代
-
----
-
-## 五、PageHelper 分页插件
-
-### 1. 为什么用 PageHelper
-
-**手写分页的问题：**
-- 每个查询都要写 `LIMIT` 和 `COUNT`
-- 分页参数处理繁琐
-- 不同数据库语法不同
-
-**PageHelper 优势：**
-- 一行代码实现分页
-- 自动生成 COUNT 查询
-- 支持多种数据库
-- 返回丰富的分页信息
-
-### 2. 引入依赖
+### 1. 依赖 + 注册插件
 
 ```xml
 <dependency>
@@ -797,145 +488,70 @@ try (SqlSession s2 = MyBatisUtil.openSession()) {
 </dependency>
 ```
 
-### 3. 配置插件
-
-**在 mybatis-config.xml 中：**
 ```xml
+<!-- mybatis-config.xml，注意 <plugins> 必须放在 <typeAliases> 之后、<environments> 之前 -->
 <plugins>
     <plugin interceptor="com.github.pagehelper.PageInterceptor">
         <property name="helperDialect" value="mysql"/>
         <property name="reasonable" value="true"/>
-        <property name="supportMethodsArguments" value="true"/>
-        <property name="params" value="count=countSql"/>
     </plugin>
 </plugins>
 ```
 
-**属性说明：**
+| 属性 | 作用 |
+|---|---|
+| `helperDialect` | 方言，`mysql` / `oracle` / `postgresql`；不配会自动探测 |
+| `reasonable` | 页码合理化：`pageNum<1` 查第一页，`> pages` 查最后一页 |
+| `supportMethodsArguments` | 允许从方法参数自动识别分页（不推荐，隐式行为难排查） |
+| `pageSizeZero` | `true` 时 `pageSize=0` 返回全部数据不分页 |
 
-| 属性 | 说明 |
-|------|------|
-| helperDialect | 数据库方言（mysql/oracle/postgresql） |
-| reasonable | 页码合理化（pageNum<1 查第一页，>总页数查最后一页） |
-| supportMethodsArguments | 支持从方法参数自动识别分页 |
-| params | 参数映射 |
-
-### 4. 使用
-
-**最简用法：**
-```java
-// 紧跟在 startPage 后的第一个查询会被分页
-PageHelper.startPage(1, 10);
-List<User> users = userMapper.findAll();
-
-PageInfo<User> pageInfo = new PageInfo<>(users);
-System.out.println("总记录数：" + pageInfo.getTotal());
-System.out.println("总页数：" + pageInfo.getPages());
-System.out.println("当前页：" + pageInfo.getPageNum());
-System.out.println("每页数量：" + pageInfo.getPageSize());
-System.out.println("结果：" + pageInfo.getList());
-```
-
-**⚠️ 注意事项：**
-- `startPage` 必须**紧邻**要分页的查询，中间不能有其他查询
-- `startPage` 只对**第一个**查询生效
-- 用 `PageHelper.clearPage()` 清除
-
-**`PageInfo` 常用属性：**
-
-| 属性 | 说明 |
-|------|------|
-| pageNum | 当前页 |
-| pageSize | 每页数量 |
-| total | 总记录数 |
-| pages | 总页数 |
-| list | 当前页数据 |
-| hasPreviousPage | 是否有上一页 |
-| hasNextPage | 是否有下一页 |
-| isFirstPage | 是否第一页 |
-| isLastPage | 是否最后一页 |
-| navigatePages | 导航页码数 |
-| navigatepageNums | 导航页码数组 |
-
-### 5. 封装到 Service
+### 2. 用法
 
 ```java
-public PageInfo<User> findByPage(String keyword, Integer status, int page, int size) {
+public PageInfo<User> findByPage(String keyword, Integer status, int pageNum, int pageSize) {
     try (SqlSession session = MyBatisUtil.openSession()) {
         UserMapper mapper = session.getMapper(UserMapper.class);
-        PageHelper.startPage(page, size);
+
+        PageHelper.startPage(pageNum, pageSize);   // 只影响"紧随其后的第一条查询"
         List<User> list = mapper.search(keyword, status);
         return new PageInfo<>(list);
     }
 }
 ```
 
-**Mapper 中不需要写 LIMIT：**
-```xml
-<select id="search" resultMap="userResultMap">
-    SELECT * FROM sys_user
-    <where>
-        <if test="keyword != null and keyword != ''">
-            AND nickname LIKE CONCAT('%', #{keyword}, '%')
-        </if>
-        <if test="status != null">
-            AND status = #{status}
-        </if>
-    </where>
-    ORDER BY id DESC
-</select>
-```
+Mapper 里**不写 `LIMIT`**，PageHelper 会自己改写 SQL 并额外跑一条 `COUNT`。
 
-PageHelper 会自动改写为 `SELECT COUNT(*)` 和 `LIMIT ?, ?`。
+`PageInfo` 常用字段：
 
-### 6. 自定义 PageResult
+| 字段 | 含义 | 字段 | 含义 |
+|---|---|---|---|
+| `pageNum` | 当前页 | `pages` | 总页数 |
+| `pageSize` | 每页条数 | `total` | 总记录数 |
+| `size` | 当前页实际条数 | `list` | 当前页数据 |
+| `hasPreviousPage` / `hasNextPage` | 有无上下页 | `isFirstPage` / `isLastPage` | 是否首/末页 |
+| `navigatepageNums` | 导航页码数组（渲染分页条用） | `prePage` / `nextPage` | 上/下一页页码 |
 
-如果不想暴露 PageInfo 的所有字段，可以转换：
+### 3. 原理
+
+> **💡 深挖：PageHelper 靠 `Executor` 拦截器 + `ThreadLocal` 改写 SQL**
+> 它实现 `org.apache.ibatis.plugin.Interceptor`，用 `@Intercepts(@Signature(type = Executor.class, method = "query", ...))` 拦截**所有查询**。
+> 流程：`PageHelper.startPage(n, size)` 只是把 `Page` 对象塞进 `ThreadLocal`（`PageMethod` → `setLocalPage`），**此时什么都没发生**；等 `Executor.query()` 被调用时，拦截器从 ThreadLocal 取出 `Page`，判断是否需要 count，先执行一条 `SELECT count(0) FROM ...`（`CountSqlParser` 会剥掉 `ORDER BY`，遇到 `GROUP BY`/`DISTINCT` 则套一层 `SELECT count(0) FROM (原SQL)`），拿到 `total` 后，把原 SQL 改写成 `... LIMIT ?, ?` 并追加两个参数，最后 `finally { clearPage(); }`。
+> 三个直接后果：① **`startPage` 后必须紧跟那条要被分页的查询**，中间插一条别的查询，`LIMIT` 就加到它头上，而你的目标查询变成全表查；② 因为 `finally` 里清 ThreadLocal，**一次 `startPage` 只生效一次**；③ `new PageInfo<>(list)` 靠 `list instanceof Page` 取 `total`，一旦你把结果 `new ArrayList<>(list)` 或 `stream().filter()` 过一道，`total` 就退化成"当前页条数"。
+
+更安全的写法是让它自己管 ThreadLocal 的边界：
 
 ```java
-public class PageResult<T> {
-    private List<T> list;
-    private long total;
-    private int pageNum;
-    private int pageSize;
-    private int pages;
-
-    public static <T> PageResult<T> of(PageInfo<T> pageInfo) {
-        PageResult<T> r = new PageResult<>();
-        r.list = pageInfo.getList();
-        r.total = pageInfo.getTotal();
-        r.pageNum = pageInfo.getPageNum();
-        r.pageSize = pageInfo.getPageSize();
-        r.pages = pageInfo.getPages();
-        return r;
-    }
-    // getter/setter
-}
+PageInfo<User> info = PageHelper.startPage(pageNum, pageSize)
+        .doSelectPageInfo(() -> mapper.search(keyword, status));
 ```
 
-### 7. 分页原理
-
-PageHelper 通过 **MyBatis 拦截器（Interceptor）** 实现：
-1. `startPage` 把分页参数存入 `ThreadLocal`
-2. 执行查询时，拦截器读取参数
-3. 先执行 `COUNT` 查询获取总数
-4. 改写 SQL 添加 `LIMIT`
-5. 清空 `ThreadLocal`
-
-> 💡 正因为用 ThreadLocal，`startPage` 后必须紧跟查询，否则参数会错乱。
-
----
+> ⚠️ `ThreadLocal` 在线程池里不会被自动回收：如果 `startPage` 之后那条查询因为异常没执行到拦截器，`Page` 会残留在线程上，污染**同一个 Tomcat 工作线程**处理的下一个请求（表现为"莫名多了一次分页/limit"）。这就是要 `doSelectPageInfo` 或 `finally PageHelper.clearPage()` 的原因。
 
 ## 六、实战：博客文章列表（关联 + 分页）
 
-### 1. 需求
+需求：分页展示文章，每行显示标题、摘要、作者昵称、分类名、标签、评论数、浏览量，支持关键词与分类筛选。
 
-- 分页展示文章列表
-- 每篇文章显示：标题、摘要、作者昵称、分类名、标签、评论数、浏览量
-- 支持按分类筛选、关键词搜索
-- 按创建时间倒序
-
-### 2. 实体类
+**思路：列表页不要用 `association`/`collection`**——平铺成一个 VO，一条 SQL 出结果，字段名用下划线靠驼峰映射。
 
 ```java
 public class ArticleVO {
@@ -944,39 +560,23 @@ public class ArticleVO {
     private String summary;
     private Integer views;
     private LocalDateTime createTime;
-    private String authorNickname;
-    private String categoryName;
-    private Integer commentCount;
-    private List<String> tags;
-    // getter/setter
+    private String authorNickname;   // ← author_nickname
+    private String categoryName;     // ← category_name
+    private Integer commentCount;    // ← comment_count
+    private String tagStr;           // GROUP_CONCAT 结果，Service 里再 split
+    // 省略 getter/setter
 }
 ```
-
-### 3. Mapper
-
-```java
-public interface ArticleMapper {
-    List<ArticleVO> findArticleList(@Param("keyword") String keyword,
-                                    @Param("categoryId") Long categoryId);
-
-    Article findArticleDetail(@Param("id") Long id);
-}
-```
-
-### 4. XML
 
 ```xml
-<!-- 列表：用子查询统计评论数，GROUP_CONCAT 拼接标签 -->
 <select id="findArticleList" resultType="ArticleVO">
-    SELECT
-        a.id, a.title, a.summary, a.views, a.create_time,
-        u.nickname AS author_nickname,
-        c.name AS category_name,
-        (SELECT COUNT(*) FROM comment cm WHERE cm.article_id = a.id) AS comment_count,
-        (SELECT GROUP_CONCAT(t.name)
-         FROM article_tag at
-         INNER JOIN tag t ON at.tag_id = t.id
-         WHERE at.article_id = a.id) AS tag_str
+    SELECT a.id, a.title, a.summary, a.views, a.create_time,
+           u.nickname AS author_nickname,
+           c.name     AS category_name,
+           (SELECT COUNT(*) FROM comment cm WHERE cm.article_id = a.id) AS comment_count,
+           (SELECT GROUP_CONCAT(t.name)
+              FROM article_tag at INNER JOIN tag t ON at.tag_id = t.id
+             WHERE at.article_id = a.id) AS tag_str
     FROM article a
     LEFT JOIN sys_user u ON a.user_id = u.id
     LEFT JOIN category c ON a.category_id = c.id
@@ -986,191 +586,98 @@ public interface ArticleMapper {
             AND (a.title LIKE CONCAT('%', #{keyword}, '%')
                  OR a.content LIKE CONCAT('%', #{keyword}, '%'))
         </if>
-        <if test="categoryId != null">
-            AND a.category_id = #{categoryId}
-        </if>
+        <if test="categoryId != null">AND a.category_id = #{categoryId}</if>
     </where>
     ORDER BY a.create_time DESC
 </select>
-
-<!-- 详情：用 association + collection -->
-<resultMap id="articleDetailMap" type="Article">
-    <id column="id" property="id"/>
-    <result column="title" property="title"/>
-    <result column="content" property="content"/>
-    <result column="summary" property="summary"/>
-    <result column="views" property="views"/>
-    <result column="create_time" property="createTime"/>
-
-    <association property="author" javaType="User">
-        <id column="u_id" property="id"/>
-        <result column="u_nickname" property="nickname"/>
-        <result column="u_avatar" property="avatar"/>
-    </association>
-
-    <association property="category" javaType="Category">
-        <id column="c_id" property="id"/>
-        <result column="c_name" property="name"/>
-    </association>
-
-    <collection property="tags" ofType="Tag">
-        <id column="t_id" property="id"/>
-        <result column="t_name" property="name"/>
-    </collection>
-</resultMap>
-
-<select id="findArticleDetail" resultMap="articleDetailMap">
-    SELECT a.id, a.title, a.content, a.summary, a.views, a.create_time,
-           u.id AS u_id, u.nickname AS u_nickname, u.avatar AS u_avatar,
-           c.id AS c_id, c.name AS c_name,
-           t.id AS t_id, t.name AS t_name
-    FROM article a
-    LEFT JOIN sys_user u ON a.user_id = u.id
-    LEFT JOIN category c ON a.category_id = c.id
-    LEFT JOIN article_tag at ON a.id = at.article_id
-    LEFT JOIN tag t ON at.tag_id = t.id
-    WHERE a.id = #{id}
-</select>
 ```
 
-### 5. Service
-
 ```java
-public class ArticleServiceImpl implements ArticleService {
-
-    @Override
-    public PageResult<ArticleVO> findPage(String keyword, Long categoryId,
-                                          int page, int size) {
-        try (SqlSession session = MyBatisUtil.openSession()) {
-            ArticleMapper mapper = session.getMapper(ArticleMapper.class);
-            PageHelper.startPage(page, size);
-            List<ArticleVO> list = mapper.findArticleList(keyword, categoryId);
-            PageInfo<ArticleVO> pageInfo = new PageInfo<>(list);
-
-            // 处理 tag_str → List<String>
-            for (ArticleVO vo : pageInfo.getList()) {
-                if (vo.getTagStr() != null) {
-                    vo.setTags(Arrays.asList(vo.getTagStr().split(",")));
-                }
+public PageResult<ArticleVO> findPage(String keyword, Long categoryId, int pageNum, int pageSize) {
+    try (SqlSession session = MyBatisUtil.openSession()) {
+        ArticleMapper mapper = session.getMapper(ArticleMapper.class);
+        PageInfo<ArticleVO> info = PageHelper.startPage(pageNum, pageSize)
+                .doSelectPageInfo(() -> mapper.findArticleList(keyword, categoryId));
+        for (ArticleVO vo : info.getList()) {
+            if (vo.getTagStr() != null) {
+                vo.setTags(Arrays.asList(vo.getTagStr().split(",")));
             }
-            return PageResult.of(pageInfo);
         }
-    }
-
-    @Override
-    public Article findDetail(Long id) {
-        try (SqlSession session = MyBatisUtil.openSession()) {
-            ArticleMapper mapper = session.getMapper(ArticleMapper.class);
-            return mapper.findArticleDetail(id);
-        }
+        return PageResult.of(info);
     }
 }
 ```
 
-> ⚠️ 上面用 `resultType="ArticleVO"` 时，`tag_str` 需要手动转成 `List<String>`。如果字段名与属性名映射不上，可考虑用自定义 TypeHandler 或改 XML 中的 resultMap。
+> 💡 两个子查询都是**相关子查询**，只对当前页的 10 行执行（`LIMIT` 在外层），所以不会随全表行数线性变慢。若列表需要"评论数排序"，就得改成 `LEFT JOIN + GROUP BY`，那时要注意 `COUNT(DISTINCT ...)` 防重复计数。
 
----
+## 七、常见坑与排错
 
-## 七、常见问题与排错
+| 现象 | 根因 | 排查/修复 |
+|---|---|---|
+| `Parameter 'ids' not found. Available parameters are [collection, list]` | `<foreach collection>` 名与 `@Param` 不一致，或没用 `@Param` | 加 `@Param("ids")`；无注解时用 `collection="list"` |
+| `There is no getter for property named 'keyword' in 'class ...'` | 多参数没 `@Param`，OGNL 把 `keyword` 当属性取 | 补 `@Param`，或改 `#{param1}` 应急 |
+| `SQLSyntaxErrorException: ... near 'WHERE id = ?'` | `<set>` 里所有 `<if>` 都为假，剩下空 `SET` | Service 层校验"至少一个字段非空" |
+| 关联对象的所有字段都是文章自己的值 | JOIN 后同名列没起别名，后列覆盖前列 | 别名加表前缀：`u.id AS u_id`、`c.name AS c_name` |
+| 一对多查出来 3 条而不是 1 条 | `<collection>` 少了 `<id>`，MyBatis 无法合并同一主键的行 | 在 `<collection>` 内加 `<id column="c_id" property="id"/>` |
+| `TooManyResultsException: Expected one result ... but found: 12` | 方法声明返回单对象，但 JOIN 产生多行 | 改返回 `List`，或加 `<id>` 让它合并 |
+| `ExecutorException: Executor was closed` | 懒加载在 `SqlSession` 关闭后才触发 | 在 Session 内访问关联属性；或改嵌套结果；Web 层用 `OpenSessionInViewFilter` |
+| 打印一个对象就出现一堆 SQL | `toString` 在 `lazyLoadTriggerMethods` 里，触发全量懒加载 | 把它从列表里删掉，或 `fetchType="eager"` |
+| 二级缓存配了但还是查库 | 没提交事务（`TransactionalCache` 要 commit 才写入）、实体没 `Serializable`、跨 namespace | 先 `commit`/`close` 再测；实体加 `implements Serializable`；确认是同一 namespace |
+| 多实例部署后偶发读到旧数据 | 二级缓存是进程内缓存，各机器不互通 | 关掉二级缓存，热点数据改用 Redis |
+| `PageHelper.startPage` 后返回了全表数据 | 中间插了别的查询，或没走 MyBatis 的 `Executor`（如手写 JDBC） | `startPage` 紧贴目标查询；用 `doSelectPageInfo(lambda)` |
+| `PageInfo.getTotal()` 等于当前页条数 | 结果被 `new ArrayList<>(list)` / `stream()` 处理过，丢了 `Page` 类型 | 先 `new PageInfo<>(list)` 再加工 `info.getList()` |
+| 分页"串页"，上一个请求的页码影响到下一个 | ThreadLocal 残留（查询异常未走到拦截器的 `finally`） | `PageHelper.clearPage()` 或统一用 `doSelectPageInfo` |
 
-| 问题 | 原因 | 解决 |
-|------|------|------|
-| `<if>` 不生效 | test 表达式错误 | 检查字符串用单引号，属性名拼写 |
-| `<where>` 后无内容 | 所有条件为空 | 保证至少一个条件或去掉 where |
-| `<foreach>` 报错 collection | 集合名不匹配 | 用 `@Param("ids")` 或用 `list`/`array` |
-| 关联对象为 null | 字段别名冲突 | 别名加前缀（u_id、c_id） |
-| 一对多结果重复 | JOIN 笛卡尔积 | MyBatis 自动合并，或改分步查询 |
-| 二级缓存不生效 | 未实现 Serializable | 实体实现 `Serializable` |
-| 二级缓存脏数据 | 多表关联更新 | 慎用或改用 Redis |
-| PageHelper 不生效 | startPage 后未紧跟查询 | 确保中间无其他查询 |
-| PageHelper 页码错乱 | ThreadLocal 未清 | 用 `PageHelper.clearPage()` |
-| 延迟加载报错 | Session 已关闭 | 用 OpenSessionInView 或改立即加载 |
+## 八、实战任务
 
----
+### 任务 1（基础）：把动态 SQL 用对
+实现 `search(keyword, status, minAge, maxAge)`：
+- 四个条件全为 `null` 时，最终 SQL 不能说 `WHERE`；
+- 只传 `minAge` 时，`WHERE` 后不能以 `AND` 开头；
+- 用 `<where>` 与 `<trim>` 各写一遍，对比日志里生成的 SQL。
+**验收**：打开 `logImpl`，四种入参组合各跑一次，把控制台的 `Preparing:` 抄下来贴注释里。
 
-## 八、实践练习
+### 任务 2（综合）：文章列表 + 分页
+- 用一条 SQL（含两个相关子查询）查出列表页所需全部字段，`resultType` 平铺到 VO；
+- `PageHelper` 分页，返回 `PageInfo` 并转成自己的 `PageResult`；
+- 额外实现"文章详情"：用 `<association>`（作者、分类）+ `<collection>`（标签），并解释你为什么在列表页不用它。
+**验收**：`PageInfo.getTotal()` 与 `SELECT COUNT(*) FROM article WHERE status=1` 一致；详情接口日志里的 SQL 条数为 1。
 
-### 练习 1：动态 SQL
-1. 实现多条件搜索（keyword + status + 年龄范围）
-2. 用 `<where>` `<if>` 动态拼接
-3. 实现批量删除、批量插入（`<foreach>`）
-4. 实现选择性更新（`<set>`）
+### 任务 3（进阶）：验证缓存与 N+1
+1. 同一 `SqlSession` 内连查两次 `findById(1L)`，确认只发 1 条 SQL；中间插一次 `update` 后再查，确认重新发 SQL。
+2. 开二级缓存，两个 `SqlSession` 分别查同一 id，确认第二个走缓存；然后把 `User` 的 `Serializable` 接口去掉，观察是否报错或退化。
+3. 用嵌套查询查 20 篇文章的作者，数日志里的 SQL 条数；改成嵌套结果（JOIN）后再数一次。
+**验收**：能写出"20 篇文章 → 懒加载下最多 21 条 SQL，改为 JOIN 后 1 条"的结论，并说出各自适合的场景。
 
-### 练习 2：关联查询
-1. 实现"查询文章及其作者"（一对一，association）
-2. 实现"查询文章及其评论"（一对多，collection）
-3. 实现"查询文章及其标签"（多对多，中间表）
-4. 分别用嵌套结果和分步查询实现
+## 九、小结
 
-### 练习 3：延迟加载
-1. 开启延迟加载
-2. 观察查询文章时是否立即查作者
-3. 用 `fetchType` 局部覆盖
+### 一句话记住
+1. `<where>`/`<set>` 都是 `<trim>` 的糖：只在**有内容时**加前缀，只处理**开头/结尾**的多余 `AND`/逗号。
+2. `AND` 写在每个条件开头；不要写 `WHERE 1=1`；空 `SET` 是语法错误，Service 必须拦。
+3. 列表页用平铺 VO（一条 SQL），详情页才用 `association`/`collection`；JOIN 的冲突列必须加表前缀别名。
+4. 嵌套查询 = N+1；懒加载只能减少"真的不用"的查询，不能减少"循环里都要用"的查询。
+5. 一级缓存免费留用（写操作即失效）；二级缓存是进程内的，多实例部署就是脏数据源头。
+6. `startPage` 只对紧随其后的第一条查询生效，结果必须保持 `Page` 类型，`total` 才不会丢。
 
-### 练习 4：缓存
-1. 测试一级缓存（同 Session 两次查询）
-2. 开启二级缓存，测试跨 Session
-3. 更新数据后验证缓存失效
+### 高频面试题
 
-### 练习 5：PageHelper
-1. 引入 PageHelper
-2. 实现文章分页列表
-3. 用 PageInfo 获取总页数等信息
-4. 封装成 PageResult
+**Q1：`<where>` 是怎么去掉多余的 `AND` 的？**
+`WhereSqlNode` 继承 `TrimSqlNode`，配置 `prefix="WHERE"`、`prefixOverrides="AND |OR |AND\n|OR\n|AND\t|OR\t"`。子节点拼完后先判断内容是否为空（为空则整段不输出，避免空 `WHERE`），非空才加 `WHERE`，然后检查开头是否命中任一前缀并切掉。它只处理首部，所以 `AND` 要写在条件开头。
 
-### 练习 6（进阶）：博客首页
-综合以上，完成博客首页：
-- 分页展示文章
-- 显示作者、分类、标签、评论数
-- 支持搜索和分类筛选
-- 用 JSTL 渲染到 JSP
+**Q2：嵌套结果和嵌套查询怎么选？为什么会有 N+1？**
+嵌套结果是一条 JOIN，一次往返，但数据量大时 JOIN 成本高、一对多会膨胀成笛卡尔积（靠 `<id>` 合并）。嵌套查询是"主查 1 条 + 每条关联 1 条"，N 条主记录就是 N+1 条 SQL，延迟加载只是把子查询推迟到"真正访问属性"时，循环访问一样会打满 N+1。列表页选前者，单条详情页选后者。
 
----
+**Q3：一级缓存什么时候失效？**
+在 `BaseExecutor` 里，key 由语句 id、offset/limit、最终 SQL、参数值组成。执行任意 `insert/update/delete` 会 `clearLocalCache()`（写完即清，不等提交），`commit()`/`rollback()` 也会清，手动 `clearCache()`、语句 `flushCache="true"`、换一个 `SqlSession` 同样让缓存不命中。
 
-## 九、总结与拓展
+**Q4：二级缓存开启条件？为什么生产环境常被关掉？**
+需要：`cacheEnabled=true` + namespace 内声明 `<cache/>` + 实体 `Serializable`（`readOnly=false` 时）+ 同一 `SqlSessionFactory`，且写入方要 commit/close 才对其他 Session 可见。被关掉的原因是它是**进程内**缓存，多实例之间不互通、跨 namespace 不联动，容易读到脏数据；需要缓存就用 Redis。
 
-### 今日总结
-- **动态 SQL**：
-  - `<if>` 条件判断
-  - `<where>` 智能 WHERE（去多余 AND）
-  - `<set>` 智能 SET（去多余逗号）
-  - `<choose>/<when>/<otherwise>` 多选一
-  - `<foreach>` 遍历（IN 查询、批量操作）
-  - `<trim>` 自定义前后缀
-  - `<sql>/<include>` 复用 SQL 片段
-  - `<bind>` 变量绑定
-- **关联查询**：
-  - `<association>` 一对一
-  - `<collection>` 一对多
-  - 嵌套结果（JOIN）vs 嵌套查询（分步）
-- **延迟加载**：`lazyLoadingEnabled` + `fetchType`
-- **缓存**：
-  - 一级缓存（SqlSession，默认开启）
-  - 二级缓存（Mapper，需配置 + Serializable）
-- **PageHelper**：`startPage` + `PageInfo`，一行代码分页
+**Q5：PageHelper 是怎么把 SQL 变成带 `LIMIT` 的？**
+它实现 MyBatis 的 `Interceptor` 拦截 `Executor.query`。`startPage` 只把 `Page` 放进 `ThreadLocal`；拦截器取出后先跑一条 `COUNT`（剥掉 `ORDER BY`，`GROUP BY`/`DISTINCT` 时套子查询），再改写原 SQL 追加 `LIMIT ?, ?`，最后在 `finally` 里 `clearPage()`。所以它只对紧随其后的第一条查询生效。
 
-### 核心记忆点
-```
-动态 SQL：<if> <where> <set> <foreach> <choose> <sql> <bind>
-一对一：<association property="author" javaType="User">
-一对多：<collection property="comments" ofType="Comment">
-分步查询：column="user_id" select="xxx.findById"
-延迟加载：fetchType="lazy" + lazyLoadingEnabled=true
-一级缓存：SqlSession 内自动
-二级缓存：<cache/> + implements Serializable
-分页：PageHelper.startPage(page, size) → PageInfo
-```
+**Q6：为什么 `PageInfo.getTotal()` 会变成当前页条数？**
+`PageInfo` 通过 `list instanceof Page` 取总数。一旦对结果做了 `new ArrayList<>(list)`、`stream().collect()`、`Collections.unmodifiableList()` 等操作，`Page` 类型丢失，`PageInfo` 只能退化成用 `list.size()`。正确做法是先 `new PageInfo<>(list)`，再加工 `info.getList()`。
 
-### MyBatis 待改进
-- 手动管理 SqlSession 和事务
-- 配置繁琐（XML 多）
-- 与 Spring 整合后可解决（Day13）
-
-### 拓展阅读
-- [MyBatis 动态 SQL 官方文档](https://mybatis.org/mybatis-3/zh/dynamic-sql.html)
-- [MyBatis 缓存机制](https://mybatis.org/mybatis-3/zh/sqlmap-xml.html#cache)
-- [PageHelper 官方文档](https://pagehelper.github.io/)
-- [MyBatis-Plus](https://baomidou.com/)（简化 CRUD）
-
-### 明日预告
-Day11 将学习 **Spring 核心**：IoC（控制反转）、DI（依赖注入）、Bean 管理、注解配置、AOP（面向切面），理解 Spring 如何管理对象和事务，为 SSM 整合打基础。**
+### 明日衔接
+Day11 进 Spring：IoC 容器怎么把 `new` 换成注入、`refresh()` 启动流程、三级缓存解决循环依赖、AOP 的 JDK 代理与 CGLIB —— 这些正是 Day13 把 `SqlSession` 和事务交给 `@Transactional` 的前提。

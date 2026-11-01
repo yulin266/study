@@ -1,168 +1,94 @@
+# Day9：MyBatis 入门
 
+> 主线：Day9 / 14 · 持久层从「手写 JDBC」换成「MyBatis」 → 上一篇 Day8 Maven 与项目分层 / 下一篇 Day10 MyBatis 进阶
+> 本篇解决：用 `mybatis-config.xml` + Mapper XML 跑通 CRUD，并把 `#{}`/`${}`、参数包装、Mapper 代理、结果映射这四件"能跑但说不清原理"的事讲透。
 
-## 学习目标
+## 一、ORM 与 MyBatis 的定位
 
-- 理解 ORM 思想与 MyBatis 的定位
-- 掌握 MyBatis 核心配置（`mybatis-config.xml`、Mapper XML）
-- 掌握 `SqlSessionFactory` / `SqlSession` 的使用
-- 熟练使用 Mapper 接口 + XML 完成 CRUD
-- 理解 `#{}` 与 `${}` 的区别与安全用法
-- 掌握 resultType 与 resultMap 结果映射
-- 用 MyBatis 替换 Day8 的手写 JDBC UserDao
+### 1. 手写 JDBC 到底苦在哪
 
----
+| 苦差事 | 手写 JDBC（Day5/Day8） | MyBatis |
+|---|---|---|
+| 资源管理 | `Connection`/`PreparedStatement`/`ResultSet` 三层关闭 | 框架管，Session 用完即关 |
+| 参数绑定 | `ps.setLong(1, id)`，下标错一位就绑错列 | `#{id}` 按名绑定 |
+| 结果映射 | 每行手写 `u.setId(rs.getLong("id"))` | 按列名自动填属性 |
+| 条件 SQL | `StringBuilder` 拼 `WHERE` 与逗号 | `<if>` `<where>` 标签 |
+| 主键回填 | `getGeneratedKeys()` 手动取 | `useGeneratedKeys="true"` |
 
-## 一、ORM 与 MyBatis 概述
+ORM（Object-Relational Mapping，对象关系映射）就是把这套"表的一行 ↔ 一个对象"的搬运工作交给框架。
 
-### 1. 什么是 ORM
+### 2. 半自动 ORM：SQL 还是你写
 
-ORM（Object-Relational Mapping，对象关系映射）是一种**把 Java 对象与数据库表自动映射**的技术。
+| 对比项 | MyBatis（半自动） | Hibernate / JPA（全自动） |
+|---|---|---|
+| SQL 谁写 | 开发者写，完全可控 | 框架按对象模型生成 |
+| 慢查询调优 | 直接改 SQL、看执行计划 | 要猜框架生成了什么 |
+| 上手成本 | 低（会 SQL 就会用） | 高（要学对象模型、级联、懒加载语义） |
+| 擅长场景 | 复杂查询、互联网业务 | 传统企业 CRUD、领域模型驱动 |
 
-**不用 ORM（手写 JDBC）：**
-```java
-String sql = "SELECT id, username, nickname FROM sys_user WHERE id = ?";
-PreparedStatement ps = conn.prepareStatement(sql);
-ps.setLong(1, id);
-ResultSet rs = ps.executeQuery();
-User u = null;
-if (rs.next()) {
-    u = new User();
-    u.setId(rs.getLong("id"));
-    u.setUsername(rs.getString("username"));
-    u.setNickname(rs.getString("nickname"));
-    // 每个字段都要手动映射...
-}
-```
+> 💡 国内互联网项目基本是 MyBatis / MyBatis-Plus 的天下，核心原因只有一个：**SQL 在自己手里**。
 
-**用 ORM（MyBatis）：**
-```java
-User u = userMapper.findById(id);
-```
-
-**ORM 解决的问题：**
-- 免去 JDBC 样板代码（连接、关闭、异常、映射）
-- SQL 与 Java 分离，便于维护
-- 结果自动映射到对象
-- 支持动态 SQL、缓存、插件
-
-### 2. MyBatis 的定位
-
-MyBatis 是一款**半自动 ORM 框架**，与 Hibernate/JPA（全自动）的区别：
-
-| 特性 | MyBatis（半自动） | Hibernate/JPA（全自动） |
-|------|-------------------|-------------------------|
-| SQL 控制 | 开发者写 SQL | 框架生成 SQL |
-| 灵活性 | 高 | 中 |
-| 学习成本 | 低 | 高 |
-| 性能调优 | 直接可控 | 较难 |
-| 上手速度 | 快 | 慢 |
-| 适用场景 | 互联网、复杂 SQL | 传统企业、简单 CRUD |
-
-**MyBatis 核心特点：**
-- SQL 写在 XML 或注解中，灵活可控
-- 结果自动映射到 Java 对象
-- 支持动态 SQL
-- 支持一级/二级缓存
-- 支持插件（分页、分表）
-
-> 💡 国内互联网公司普遍使用 MyBatis（或 MyBatis-Plus），因为 SQL 可控、性能可调。
-
-### 3. MyBatis 架构
+### 3. 四个核心对象与生命周期
 
 ```
-应用层
-    ↓
-SqlSessionFactoryBuilder（读取配置）
-    ↓
-SqlSessionFactory（单例，全局唯一）
-    ↓
-SqlSession（每次操作创建，线程不安全）
-    ↓
-Executor（执行器）
-    ↓
-MappedStatement（SQL 映射）
-    ↓
-数据库
+SqlSessionFactoryBuilder → SqlSessionFactory → SqlSession → Executor → MappedStatement → DB
+   （读配置，一次性）        （单例，全局唯一）   （请求级，线程不安全）
 ```
 
-**核心对象：**
+| 对象 | 职责 | 生命周期 |
+|---|---|---|
+| `SqlSessionFactoryBuilder` | 解析 `mybatis-config.xml` 构建工厂 | 方法级，用完即弃 |
+| `SqlSessionFactory` | 生产 `SqlSession` | 应用级单例，**不要每次 new** |
+| `SqlSession` | 执行 SQL、持有事务与一级缓存 | 请求级，**非线程安全** |
+| Mapper 接口实例 | `SqlSession` 的动态代理，本身无状态 | 与 `SqlSession` 同生共死 |
 
-| 对象 | 作用 | 生命周期 |
-|------|------|----------|
-| SqlSessionFactoryBuilder | 读取配置，构建 Factory | 方法级，用完即弃 |
-| SqlSessionFactory | 创建 SqlSession | 应用级，单例 |
-| SqlSession | 执行 SQL、管理事务 | 请求级，线程不安全 |
-| Mapper | 接口代理，调用 SQL | 与 SqlSession 绑定 |
+> 💡 记住这张表，后面所有"为什么报错"都能对上号：Session 关了，之前拿到的 Mapper 也会一起失效。
 
----
+## 二、最小可运行工程
 
-## 二、快速开始
-
-### 1. Maven 依赖
+### 1. 依赖（`pom.xml`）
 
 ```xml
-<properties>
-    <mybatis.version>3.5.16</mybatis.version>
-    <mysql.version>8.3.0</mysql.version>
-    <slf4j.version>2.0.13</slf4j.version>
-</properties>
-
-<dependencies>
-    <!-- MyBatis -->
-    <dependency>
-        <groupId>org.mybatis</groupId>
-        <artifactId>mybatis</artifactId>
-        <version>${mybatis.version}</version>
-    </dependency>
-
-    <!-- MySQL 驱动 -->
-    <dependency>
-        <groupId>com.mysql</groupId>
-        <artifactId>mysql-connector-j</artifactId>
-        <version>${mysql.version}</version>
-    </dependency>
-
-    <!-- 日志 -->
-    <dependency>
-        <groupId>org.slf4j</groupId>
-        <artifactId>slf4j-simple</artifactId>
-        <version>${slf4j.version}</version>
-    </dependency>
-
-    <!-- 测试 -->
-    <dependency>
-        <groupId>org.junit.jupiter</groupId>
-        <artifactId>junit-jupiter</artifactId>
-        <version>5.10.2</version>
-        <scope>test</scope>
-    </dependency>
-</dependencies>
+<dependency>
+    <groupId>org.mybatis</groupId>
+    <artifactId>mybatis</artifactId>
+    <version>3.5.16</version>
+</dependency>
+<dependency>
+    <groupId>com.mysql</groupId>
+    <artifactId>mysql-connector-j</artifactId>
+    <version>8.3.0</version>
+</dependency>
+<dependency>
+    <groupId>org.slf4j</groupId>
+    <artifactId>slf4j-simple</artifactId>   <!-- 只为看 SQL 日志 -->
+    <version>2.0.13</version>
+</dependency>
+<dependency>
+    <groupId>org.junit.jupiter</groupId>
+    <artifactId>junit-jupiter</artifactId>
+    <version>5.10.2</version>
+    <scope>test</scope>
+</dependency>
 ```
 
-### 2. 数据库表
-
-沿用 Day7 的 `sys_user` 表：
+### 2. 建表（沿用 Day7 的 `sys_user`）
 
 ```sql
 CREATE TABLE `sys_user` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `username` VARCHAR(50) NOT NULL,
-    `password` VARCHAR(64) NOT NULL,
-    `nickname` VARCHAR(50),
-    `age` INT,
-    `email` VARCHAR(100),
-    `phone` VARCHAR(20),
-    `status` TINYINT DEFAULT 1,
+    `id`          BIGINT PRIMARY KEY AUTO_INCREMENT,
+    `username`    VARCHAR(50) NOT NULL,
+    `password`    VARCHAR(64) NOT NULL,
+    `nickname`    VARCHAR(50),
+    `age`         INT,
+    `email`       VARCHAR(100),
+    `status`      TINYINT DEFAULT 1,
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_username` (`username`),
-    KEY `idx_nickname` (`nickname`)
+    UNIQUE KEY `uk_username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-### 3. db.properties
-
-放在 `src/main/resources`：
+### 3. `db.properties`（`src/main/resources`）
 
 ```properties
 jdbc.driver=com.mysql.cj.jdbc.Driver
@@ -171,13 +97,11 @@ jdbc.username=root
 jdbc.password=123456
 ```
 
+> 💡 `serverTimezone` 不写会报 `The server time zone value '?D1ú±ê×?ê±??' is unrecognized`；`characterEncoding=utf8` 不写，中文写入变 `???`。
+
 ### 4. 实体类
 
 ```java
-package com.example.entity;
-
-import java.time.LocalDateTime;
-
 public class User {
     private Long id;
     private String username;
@@ -185,44 +109,13 @@ public class User {
     private String nickname;
     private Integer age;
     private String email;
-    private String phone;
     private Integer status;
-    private LocalDateTime createTime;
-    private LocalDateTime updateTime;
-
-    // getter/setter/toString
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
-    public String getUsername() { return username; }
-    public void setUsername(String username) { this.username = username; }
-    public String getPassword() { return password; }
-    public void setPassword(String password) { this.password = password; }
-    public String getNickname() { return nickname; }
-    public void setNickname(String nickname) { this.nickname = nickname; }
-    public Integer getAge() { return age; }
-    public void setAge(Integer age) { this.age = age; }
-    public String getEmail() { return email; }
-    public void setEmail(String email) { this.email = email; }
-    public String getPhone() { return phone; }
-    public void setPhone(String phone) { this.phone = phone; }
-    public Integer getStatus() { return status; }
-    public void setStatus(Integer status) { this.status = status; }
-    public LocalDateTime getCreateTime() { return createTime; }
-    public void setCreateTime(LocalDateTime createTime) { this.createTime = createTime; }
-    public LocalDateTime getUpdateTime() { return updateTime; }
-    public void setUpdateTime(LocalDateTime updateTime) { this.updateTime = updateTime; }
-
-    @Override
-    public String toString() {
-        return "User{id=" + id + ", username='" + username + "', nickname='" + nickname
-                + "', age=" + age + ", email='" + email + "', status=" + status + "}";
-    }
+    private LocalDateTime createTime;   // 对应 create_time，靠驼峰映射
+    // 省略 getter/setter/toString
 }
 ```
 
-### 5. mybatis-config.xml
-
-放在 `src/main/resources`：
+### 5. `mybatis-config.xml`
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -230,77 +123,49 @@ public class User {
   PUBLIC "-//mybatis.org//DTD Config 3.0//EN"
   "http://mybatis.org/dtd/mybatis-3-config.dtd">
 <configuration>
-
-    <!-- 引入外部配置 -->
     <properties resource="db.properties"/>
 
-    <!-- 全局设置 -->
     <settings>
-        <!-- 下划线转驼峰：create_time → createTime -->
+        <!-- 下划线转驼峰：create_time → createTime，不开就得手写 resultMap -->
         <setting name="mapUnderscoreToCamelCase" value="true"/>
-        <!-- 日志实现 -->
+        <!-- 把 SQL 和参数打到控制台，入门阶段必开 -->
         <setting name="logImpl" value="STDOUT_LOGGING"/>
-        <!-- 开启二级缓存（默认 true） -->
-        <setting name="cacheEnabled" value="true"/>
-        <!-- 延迟加载 -->
-        <setting name="lazyLoadingEnabled" value="true"/>
-        <setting name="aggressiveLazyLoading" value="false"/>
-        <!-- 返回主键 -->
-        <setting name="useGeneratedKeys" value="true"/>
-        <!-- 超时时间（秒） -->
+        <!-- 语句级超时（秒），防止一条慢 SQL 拖死连接池 -->
         <setting name="defaultStatementTimeout" value="30"/>
     </settings>
 
-    <!-- 类型别名：com.example.entity.User → User -->
+    <!-- 别名：com.example.entity.User 简写成 User -->
     <typeAliases>
         <package name="com.example.entity"/>
     </typeAliases>
 
-    <!-- 环境配置 -->
     <environments default="development">
         <environment id="development">
             <transactionManager type="JDBC"/>
             <dataSource type="POOLED">
-                <property name="driver" value="${jdbc.driver}"/>
-                <property name="url" value="${jdbc.url}"/>
+                <property name="driver"   value="${jdbc.driver}"/>
+                <property name="url"      value="${jdbc.url}"/>
                 <property name="username" value="${jdbc.username}"/>
                 <property name="password" value="${jdbc.password}"/>
-                <!-- 连接池参数 -->
                 <property name="poolMaximumActiveConnections" value="10"/>
-                <property name="poolMaximumIdleConnections" value="5"/>
             </dataSource>
         </environment>
     </environments>
 
-    <!-- 映射文件 -->
     <mappers>
         <mapper resource="mapper/UserMapper.xml"/>
     </mappers>
-
 </configuration>
 ```
 
-> 💡 生产环境一般用 Spring 管理数据源（Day13），此处用 MyBatis 自带 POOLED 连接池演示。
+> 💡 这里的 `POOLED` 是 MyBatis 自带连接池，只够跑 Demo；生产用 Druid / Hikari，并且由 Spring 管理（Day13）。
 
-### 6. Mapper 接口
+### 6. Mapper 接口（只有方法签名，没有实现类）
 
 ```java
-package com.example.dao;
-
-import com.example.entity.User;
-import org.apache.ibatis.annotations.Param;
-
-import java.util.List;
-
 public interface UserMapper {
 
-    // ============ 查询 ============
-
     User findById(Long id);
-
-    User findByUsername(String username);
-
-    List<User> findAll();
 
     List<User> findByPage(@Param("keyword") String keyword,
                           @Param("status") Integer status,
@@ -313,78 +178,38 @@ public interface UserMapper {
     boolean existsUsername(@Param("username") String username,
                            @Param("excludeId") Long excludeId);
 
-    // ============ 增删改 ============
-
     int insert(User user);
 
     int update(User user);
-
-    int deleteById(Long id);
 
     int deleteBatch(@Param("ids") List<Long> ids);
 }
 ```
 
-> 💡 多参数必须用 `@Param` 指定名称，否则 MyBatis 用 `arg0/param1` 命名，易错。
-
-### 7. UserMapper.xml
-
-放在 `src/main/resources/mapper/`：
+### 7. `mapper/UserMapper.xml`
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper
   PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
   "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- namespace 必须 = 接口全限定名，这是"接口 ↔ SQL"唯一的绑定线索 -->
 <mapper namespace="com.example.dao.UserMapper">
 
-    <!-- 通用列（可复用） -->
     <sql id="baseColumns">
-        id, username, password, nickname, age, email, phone, status, create_time, update_time
+        id, username, password, nickname, age, email, status, create_time
     </sql>
 
-    <!-- 结果映射（字段名与属性名不一致时使用） -->
-    <resultMap id="userResultMap" type="User">
-        <id column="id" property="id"/>
-        <result column="username" property="username"/>
-        <result column="password" property="password"/>
-        <result column="nickname" property="nickname"/>
-        <result column="age" property="age"/>
-        <result column="email" property="email"/>
-        <result column="phone" property="phone"/>
-        <result column="status" property="status"/>
-        <result column="create_time" property="createTime"/>
-        <result column="update_time" property="updateTime"/>
-    </resultMap>
-
-    <!-- ============ 查询 ============ -->
-
-    <select id="findById" resultMap="userResultMap">
-        SELECT <include refid="baseColumns"/>
-        FROM sys_user
-        WHERE id = #{id}
+    <select id="findById" resultType="User">
+        SELECT <include refid="baseColumns"/> FROM sys_user WHERE id = #{id}
     </select>
 
-    <select id="findByUsername" resultMap="userResultMap">
-        SELECT <include refid="baseColumns"/>
-        FROM sys_user
-        WHERE username = #{username}
-    </select>
-
-    <select id="findAll" resultMap="userResultMap">
-        SELECT <include refid="baseColumns"/>
-        FROM sys_user
-        ORDER BY id DESC
-    </select>
-
-    <select id="findByPage" resultMap="userResultMap">
-        SELECT <include refid="baseColumns"/>
-        FROM sys_user
+    <select id="findByPage" resultType="User">
+        SELECT <include refid="baseColumns"/> FROM sys_user
         <where>
             <if test="keyword != null and keyword != ''">
                 AND (username LIKE CONCAT('%', #{keyword}, '%')
-                     OR nickname LIKE CONCAT('%', #{keyword}, '%')
-                     OR email LIKE CONCAT('%', #{keyword}, '%'))
+                     OR nickname LIKE CONCAT('%', #{keyword}, '%'))
             </if>
             <if test="status != null">
                 AND status = #{status}
@@ -395,34 +220,27 @@ public interface UserMapper {
     </select>
 
     <select id="countByCondition" resultType="long">
-        SELECT COUNT(*)
-        FROM sys_user
+        SELECT COUNT(*) FROM sys_user
         <where>
             <if test="keyword != null and keyword != ''">
                 AND (username LIKE CONCAT('%', #{keyword}, '%')
-                     OR nickname LIKE CONCAT('%', #{keyword}, '%')
-                     OR email LIKE CONCAT('%', #{keyword}, '%'))
+                     OR nickname LIKE CONCAT('%', #{keyword}, '%'))
             </if>
-            <if test="status != null">
-                AND status = #{status}
-            </if>
+            <if test="status != null">AND status = #{status}</if>
         </where>
     </select>
 
+    <!-- 返回 boolean：SQL 给 0/1，MyBatis 按方法返回类型转换 -->
     <select id="existsUsername" resultType="boolean">
-        SELECT COUNT(*) > 0
-        FROM sys_user
+        SELECT COUNT(*) > 0 FROM sys_user
         WHERE username = #{username}
-        <if test="excludeId != null">
-            AND id != #{excludeId}
-        </if>
+        <if test="excludeId != null">AND id != #{excludeId}</if>
     </select>
 
-    <!-- ============ 增删改 ============ -->
-
+    <!-- 回填自增主键到 user.id -->
     <insert id="insert" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO sys_user(username, password, nickname, age, email, phone, status)
-        VALUES(#{username}, #{password}, #{nickname}, #{age}, #{email}, #{phone}, #{status})
+        INSERT INTO sys_user(username, password, nickname, age, email, status)
+        VALUES(#{username}, #{password}, #{nickname}, #{age}, #{email}, #{status})
     </insert>
 
     <update id="update">
@@ -431,15 +249,9 @@ public interface UserMapper {
             <if test="nickname != null">nickname = #{nickname},</if>
             <if test="age != null">age = #{age},</if>
             <if test="email != null">email = #{email},</if>
-            <if test="phone != null">phone = #{phone},</if>
-            <if test="status != null">status = #{status},</if>
         </set>
         WHERE id = #{id}
     </update>
-
-    <delete id="deleteById">
-        DELETE FROM sys_user WHERE id = #{id}
-    </delete>
 
     <delete id="deleteBatch">
         DELETE FROM sys_user WHERE id IN
@@ -447,346 +259,245 @@ public interface UserMapper {
             #{id}
         </foreach>
     </delete>
-
 </mapper>
 ```
 
-### 8. MyBatis 工具类
+### 8. `MyBatisUtil`（工厂只建一次）
 
 ```java
-package com.example.util;
-
-import org.apache.ibatis.io.Resources;
-import org.apache.ibatis.session.SqlSession;
-import org.apache.ibatis.session.SqlSessionFactory;
-import org.apache.ibatis.session.SqlSessionFactoryBuilder;
-
-import java.io.IOException;
-import java.io.InputStream;
-
 public class MyBatisUtil {
 
     private static final SqlSessionFactory FACTORY;
 
     static {
         try (InputStream is = Resources.getResourceAsStream("mybatis-config.xml")) {
-            FACTORY = new SqlSessionFactoryBuilder().build(is);
+            FACTORY = new SqlSessionFactoryBuilder().build(is);   // 解析 XML，开销大，只做一次
         } catch (IOException e) {
             throw new ExceptionInInitializerError("MyBatis 初始化失败：" + e.getMessage());
         }
     }
 
-    public static SqlSessionFactory getFactory() {
-        return FACTORY;
-    }
-
+    /** 手动提交：写操作后必须 session.commit() */
     public static SqlSession openSession() {
-        return FACTORY.openSession();          // 手动提交
+        return FACTORY.openSession();
     }
 
+    /** 自动提交：只建议在只读或测试里用 */
     public static SqlSession openSession(boolean autoCommit) {
-        return FACTORY.openSession(autoCommit); // 自动提交
+        return FACTORY.openSession(autoCommit);
     }
 }
 ```
 
-### 9. 测试
+### 9. 跑一遍 CRUD
 
 ```java
-package com.example;
+@Test
+void testCrud() {
+    try (SqlSession session = MyBatisUtil.openSession(true)) {   // 自动提交
+        UserMapper mapper = session.getMapper(UserMapper.class);
 
-import com.example.dao.UserMapper;
-import com.example.entity.User;
-import com.example.util.MyBatisUtil;
-import org.apache.ibatis.session.SqlSession;
-import org.junit.jupiter.api.Test;
+        User u = new User();
+        u.setUsername("test01");
+        u.setPassword("123456");
+        u.setNickname("测试用户");
+        mapper.insert(u);
+        System.out.println("回填主键 = " + u.getId());
 
-import java.util.Arrays;
-import java.util.List;
+        User found = mapper.findById(u.getId());
+        found.setNickname("测试用户-改");
+        mapper.update(found);                        // 只更新非 null 字段
 
-public class UserMapperTest {
-
-    @Test
-    public void testCrud() {
-        try (SqlSession session = MyBatisUtil.openSession(true)) { // 自动提交
-            UserMapper mapper = session.getMapper(UserMapper.class);
-
-            // 插入
-            User u = new User();
-            u.setUsername("test01");
-            u.setPassword("123456");
-            u.setNickname("测试用户");
-            u.setAge(25);
-            u.setEmail("test01@example.com");
-            u.setStatus(1);
-            mapper.insert(u);
-            System.out.println("插入后 ID = " + u.getId()); // 回填主键
-
-            // 查询
-            User found = mapper.findById(u.getId());
-            System.out.println("查询：" + found);
-
-            // 更新
-            found.setNickname("测试用户-改");
-            found.setAge(26);
-            mapper.update(found);
-            System.out.println("更新后：" + mapper.findById(u.getId()));
-
-            // 列表
-            List<User> list = mapper.findAll();
-            list.forEach(System.out::println);
-
-            // 条件查询
-            System.out.println("搜索 '测试'：");
-            mapper.findByPage("测试", null, 0, 10).forEach(System.out::println);
-
-            // 统计
-            System.out.println("总数：" + mapper.countByCondition(null, null));
-
-            // 删除
-            mapper.deleteById(u.getId());
-            System.out.println("删除后总数：" + mapper.countByCondition(null, null));
-        }
-    }
-
-    @Test
-    public void testBatchDelete() {
-        try (SqlSession session = MyBatisUtil.openSession(true)) {
-            UserMapper mapper = session.getMapper(UserMapper.class);
-            mapper.deleteBatch(Arrays.asList(1L, 2L, 3L));
-        }
+        mapper.findByPage("测试", null, 0, 10).forEach(System.out::println);
+        System.out.println("总数 = " + mapper.countByCondition(null, null));
+        mapper.deleteBatch(List.of(u.getId()));
     }
 }
 ```
 
-### 10. 日志输出
+开了 `logImpl=STDOUT_LOGGING` 后控制台会打印（这是排查问题的第一手证据，永远先看它）：
 
-配置 `logImpl=STDOUT_LOGGING` 后，控制台会输出：
 ```
 ==>  Preparing: SELECT id, username, ... FROM sys_user WHERE id = ?
 ==> Parameters: 1(Long)
 <==      Total: 1
 ```
-方便调试 SQL 和参数。
 
----
+## 三、`#{}` 与 `${}`：占位符还是拼串
 
-## 三、`#{}` 与 `${}`
+| 维度 | `#{}` | `${}` |
+|---|---|---|
+| 编译结果 | 变成 `?` 占位符 | 值直接拼进 SQL 文本 |
+| 执行方式 | `PreparedStatement` 预编译 | `Statement` 字符串执行 |
+| SQL 注入 | 免疫 | **可被注入** |
+| 能用在哪 | 值（WHERE 条件、VALUES） | 标识符（表名、列名、`ORDER BY`） |
+| 需要的引号 | 不用手写，驱动按类型处理 | 字符串要自己加 `'` |
 
-### 1. 区别
+> **💡 深挖：`#{}` 和 `${}` 差在"协议层"**
+> `#{}` 走的是 `SqlSource` → `ParameterMapping` → `DefaultParameterHandler`：SQL 文本里的 `#{id}` 被替换成 `?`，参数值单独塞进 `PreparedStatement`，通过 MySQL 的 **二进制协议** 传，服务端只收到 `SQL 模板 + 参数数组`，参数永远无法改变语法结构。
+> `${}` 走 `TextSqlNode` + `OgnlCache`：在 SQL 解析期就用 OGNL 取出字符串 **直接拼进 SQL 文本**，最终交给服务端的是完整 SQL，用户输入天然成为语法的一部分。
+> 所以安全边界不是"用哪个符号"，而是"这段字符串能不能成为 SQL 语法"。
 
-| 特性 | `#{}` | `${}` |
-|------|-------|-------|
-| 原理 | 预编译占位符 `?` | 字符串直接拼接 |
-| SQL 注入 | 安全 | 有风险 |
-| 数据类型 | 自动处理 | 需手动加引号 |
-| 用途 | 参数值 | 表名、列名、ORDER BY |
-| 示例 | `WHERE id = #{id}` | `ORDER BY ${column}` |
-
-### 2. 原理对比
-
-```xml
-<!-- #{} -->
-SELECT * FROM user WHERE username = #{username}
-<!-- 编译为 -->
-SELECT * FROM user WHERE username = ?
-<!-- 参数通过 PreparedStatement 设置，防注入 -->
-
-<!-- ${} -->
-SELECT * FROM user WHERE username = '${username}'
-<!-- 直接拼接，输入 ' OR '1'='1 会被注入 -->
-```
-
-### 3. `${}` 的正确用法
-
-**仅用于动态表名、列名、排序字段**，且必须白名单校验：
+**注入长什么样：**
 
 ```xml
-<select id="findByOrder" resultMap="userResultMap">
-    SELECT * FROM sys_user
-    ORDER BY ${orderColumn} ${orderDirection}
+<!-- 危险写法 -->
+<select id="login" resultType="User">
+    SELECT * FROM sys_user WHERE username = '${username}' AND password = '${password}'
 </select>
 ```
 
+传入 `username = ' OR '1'='1` 后，最终发给服务端的是：
+
+```sql
+SELECT * FROM sys_user WHERE username = '' OR '1'='1' AND password = ''
+```
+
+`'1'='1'` 恒真，整表被拖走。换成 `#{username}` 则是 `username = ?`，参数 `' OR '1'='1` 只能是被比较的字符串本身。
+
+**`order by ${col}` 为什么没法用 `#{}`：** 预编译后的语句是 `ORDER BY ?`，`?` 在服务端的语义是**一个值**，不是一个列标识符，MySQL 会把它当常量表达式，`ORDER BY 常量` 等于不排序——**不报错，但排序静默失效**。列名属于 SQL 语法（标识符），注定只能拼串，所以只能用 `${}` + 白名单兜住：
+
 ```java
-// Service 层白名单校验
-private static final Set<String> ALLOWED_COLUMNS =
-        Set.of("id", "username", "age", "create_time");
-private static final Set<String> ALLOWED_DIRECTIONS =
-        Set.of("ASC", "DESC");
+private static final Set<String> COLUMNS = Set.of("id", "username", "age", "create_time");
+private static final Set<String> DIRECTIONS = Set.of("ASC", "DESC");
 
 public List<User> findByOrder(String column, String direction) {
-    if (!ALLOWED_COLUMNS.contains(column)) {
-        throw new BusinessException("非法排序字段");
+    if (!COLUMNS.contains(column)) {
+        throw new IllegalArgumentException("非法排序字段：" + column);
     }
-    if (!ALLOWED_DIRECTIONS.contains(direction.toUpperCase())) {
-        throw new BusinessException("非法排序方向");
+    if (!DIRECTIONS.contains(direction.toUpperCase())) {
+        throw new IllegalArgumentException("非法排序方向：" + direction);
     }
-    // ...
+    try (SqlSession s = MyBatisUtil.openSession()) {
+        return s.getMapper(UserMapper.class).findByOrder(column, direction.toUpperCase());
+    }
 }
 ```
 
-> ⚠️ **永远不要用 `${}` 接收用户输入的值**，只用它处理表名、列名等无法用 `?` 占位的地方。
+> ⚠️ 白名单必须写在 **Service 层**并抛异常，不要指望前端传参干净；直接 `String.format` 拼 `ORDER BY` 而不校验，等于把 `order by` 变成注入入口。
 
----
+## 四、参数是怎么传进 `#{}` 的
 
-## 四、参数传递详解
-
-### 1. 单个参数
+### 1. 单参数：随便写名字都能取到
 
 ```java
 User findById(Long id);
 ```
+
 ```xml
-<select id="findById" resultMap="userResultMap">
-    SELECT * FROM sys_user WHERE id = #{id}
-    <!-- 单参数时 #{任意名} 都能取到值 -->
+<select id="findById" resultType="User">
+    SELECT * FROM sys_user WHERE id = #{whatever}   <!-- 也能取到 -->
 </select>
 ```
 
-### 2. 多个参数
+原因见下面的深挖：单参数且没有 `@Param` 时，MyBatis 直接把参数对象本身当成 `parameterObject`，没有"名字"这一层。
 
-**方式一：`@Param`（推荐）**
+### 2. 多参数：`@Param` 是硬要求
+
 ```java
 List<User> findByPage(@Param("keyword") String keyword,
                       @Param("status") Integer status,
                       @Param("offset") int offset,
                       @Param("size") int size);
 ```
+
 ```xml
-<select id="findByPage" resultMap="userResultMap">
-    SELECT * FROM sys_user
-    WHERE 1=1
-    <if test="keyword != null and keyword != ''">
-        AND nickname LIKE CONCAT('%', #{keyword}, '%')
-    </if>
-    <if test="status != null">
-        AND status = #{status}
-    </if>
-    LIMIT #{size} OFFSET #{offset}
-</select>
+<if test="keyword != null and keyword != ''"> AND nickname LIKE CONCAT('%', #{keyword}, '%') </if>
+<if test="status != null"> AND status = #{status} </if>
+LIMIT #{size} OFFSET #{offset}
 ```
 
-**方式二：不用 `@Param`（不推荐）**
-```java
-List<User> findByPage(String keyword, Integer status, int offset, int size);
-```
-```xml
-<!-- 只能用 arg0/param1 等默认名 -->
-AND nickname LIKE CONCAT('%', #{arg0}, '%')
-AND status = #{arg1}
-```
+不写 `@Param` 时只能用 `#{arg0}/#{param1}` 这类默认名，代码一改参数顺序就静默绑错值——这是入门期最隐蔽的 Bug。
 
-### 3. 对象参数
+### 3. 对象 / Map / 集合
 
-```java
-int insert(User user);
-```
-```xml
-<insert id="insert">
-    INSERT INTO sys_user(username, nickname, age)
-    VALUES(#{username}, #{nickname}, #{age})
-    <!-- 直接写对象属性名 -->
-</insert>
-```
+| 参数类型 | XML 里怎么写 | 说明 |
+|---|---|---|
+| 实体对象 | `#{nickname}` | 直接写属性名，走 `MetaObject` 反射取值 |
+| `Map<String,Object>` | `#{nickname}` | key 即名字 |
+| `List` / 数组 + `@Param` | `#{ids}` + `collection="ids"` | 名字由 `@Param` 决定 |
+| `List` / 数组无 `@Param` | `collection="list"` / `collection="array"` | 单参数集合会被自动包装 |
 
-### 4. Map 参数
+> **💡 深挖：`@Param` 之后其实是一个 `ParamMap`**
+> `ParamNameResolver.getNamedParams()` 的规则是：只有 **1 个参数且没有 `@Param` 注解** 时，直接返回该参数对象（所以简单类型能"随便写名"）；否则新建一个 `ParamMap`（继承 `HashMap`），把 `@Param` 的名字作为 key 放进去了，**并且无条件**再塞一份 `param1/param2…`（按下标顺序）。
+> `arg0/arg1` 不是 MyBatis 起的名字，而是 `java.lang.reflect.Parameter.getName()` 在编译时**没加 `-parameters`** 的兜底返回值。所以 `#{arg0}` 只在没开 `-parameters` 时可用，一开编译参数就变成真实参数名，代码直接 `BindingException`。结论：**永远用 `@Param`，别记 `arg0`/`param1`。**
+> 集合还会被 `wrapCollection()` 包一层：`list` 参数变成 `ParamMap{collection=list, list=list}`，这就是 `collection="list"` 能用的原因。
+
+## 五、Mapper 接口没有实现类，为什么能调
 
 ```java
-List<User> search(Map<String, Object> params);
-```
-```xml
-<select id="search" resultMap="userResultMap">
-    SELECT * FROM sys_user
-    WHERE nickname = #{nickname}
-      AND age = #{age}
-</select>
+UserMapper mapper = session.getMapper(UserMapper.class);
+User u = mapper.findById(1L);     // 没有 UserMapperImpl，这行却真的执行了 SQL
 ```
 
-### 5. 集合参数
+> **💡 深挖：`MapperProxy` 把方法调用翻译成 `SqlSession` 调用**
+> 1. `Configuration.getMapper()` → `MapperRegistry.getMapper()` 拿到 `MapperProxyFactory`；
+> 2. 工厂用 `Proxy.newProxyInstance(cl, new Class[]{UserMapper.class}, new MapperProxy(...))` 生成 **JDK 动态代理**对象（所以 Mapper 必须是接口）；
+> 3. 调用任意方法都会进入 `MapperProxy.invoke()` → 取出/创建 `MapperMethod`（带缓存）→ `MapperMethod.execute()`；
+> 4. `execute()` 按 `SqlCommandType` 分派：`SELECT` 且返回单对象 → `sqlSession.selectOne("com.example.dao.UserMapper.findById", arg)`；返回 `List` → `selectList(...)`；`INSERT/UPDATE/DELETE` → `update(...)`，再把 `int` 结果转成方法返回类型（`int` 原样返回，`boolean` 转成 `rowCount > 0`，`void` 丢弃）。
+>
+> 这解释了两条硬性约定：**`namespace` = 接口全限定名**、**`<select id>` = 方法名**，因为拼出来的字符串就是 `namespace + "." + id`，拼不上就是 `Invalid bound statement (not found)`。也解释了为什么方法不能重载——Map 的 key 只有字符串，同名方法会撞车。
 
-```java
-int deleteBatch(@Param("ids") List<Long> ids);
-```
-```xml
-<delete id="deleteBatch">
-    DELETE FROM sys_user WHERE id IN
-    <foreach collection="ids" item="id" open="(" separator="," close=")">
-        #{id}
-    </foreach>
-</delete>
-```
+## 六、结果映射：`resultType` 还是 `resultMap`
 
----
+### 1. `resultType` 的自动映射规则
 
-## 五、结果映射
-
-### 1. resultType（自动映射）
-
-**规则：**
-- 字段名与属性名**一致**，自动映射
-- 开启 `mapUnderscoreToCamelCase` 后，`create_time` → `createTime`
+- 默认 `autoMappingBehavior=PARTIAL`：**只自动映射"没有嵌套结果集"的列**，遇到 `association`/`collection` 就停手；`FULL` 连嵌套也自动映射，`NONE` 全关。
+- 匹配方式：拿结果集的**列名**去 `MetaObject.findProperty(column, mapUnderscoreToCamelCase)`，大小写不敏感。
+- `mapUnderscoreToCamelCase=true` 只影响这一步：`create_time` → `createTime`。它**不影响** `<resultMap>` 里显式写的 `column`。
 
 ```xml
-<!-- 开启驼峰后，可直接用 resultType -->
+<!-- 开了驼峰，直接 resultType 就够 -->
 <select id="findById" resultType="User">
-    SELECT * FROM sys_user WHERE id = #{id}
+    SELECT id, username, create_time FROM sys_user WHERE id = #{id}
+</select>
+
+<!-- 不想开全局驼峰，也可以靠别名，等价写法 -->
+<select id="findById2" resultType="User">
+    SELECT id, username, create_time AS createTime FROM sys_user WHERE id = #{id}
 </select>
 ```
 
-**返回基本类型或 Map：**
-```xml
-<select id="count" resultType="long">
-    SELECT COUNT(*) FROM sys_user
-</select>
+返回值是标量或 Map 时同样用 `resultType`：
 
-<select id="findMap" resultType="map">
-    SELECT id, username FROM sys_user WHERE id = #{id}
-</select>
+```xml
+<select id="count" resultType="long">SELECT COUNT(*) FROM sys_user</select>
+<select id="findMap" resultType="map">SELECT id, username FROM sys_user WHERE id = #{id}</select>
 ```
 
-### 2. resultMap（手动映射）
+### 2. 什么时候 `resultMap` 是必须的
 
-**字段名与属性名不一致**，或**复杂关联**时使用。
+| 场景 | 光靠 `resultType` 行不行 | 说明 |
+|---|---|---|
+| 列名 `user_name` → 属性 `username`（无规律） | ❌ | 驼峰规则救不了，只能显式映射或写别名 |
+| 一对多 / 多对一 / 多对多 | ❌ | 必须 `<association>` / `<collection>` |
+| JOIN 后需要按主键合并多行 | ❌ | 必须有 `<id>` 标出主键，否则每行都是新对象 |
+| 需要 `TypeHandler`（枚举、JSON、加密字段） | ❌ | 在 `<result>` 上指定 `typeHandler` |
+| 只想屏蔽 password 字段 | ✅（用别名 + `resultType`） | 或用 VO |
 
 ```xml
-<resultMap id="userResultMap" type="User">
-    <id column="id" property="id"/>
-    <result column="user_name" property="username"/>
+<resultMap id="userMap" type="User">
+    <id     column="id"          property="id"/>       <!-- 主键：决定"这几行是不是同一个对象" -->
+    <result column="user_name"   property="username"/>
     <result column="create_time" property="createTime"/>
 </resultMap>
 
-<select id="findById" resultMap="userResultMap">
+<select id="findById" resultMap="userMap">
     SELECT id, user_name, create_time FROM sys_user WHERE id = #{id}
 </select>
 ```
 
-**resultMap 子标签：**
+子标签：`<id>` 主键、`<result>` 普通列、`<association>` 一对一、`<collection>` 一对多、`<discriminator>` 鉴别器（几乎不用）。
 
-| 标签 | 作用 |
-|------|------|
-| `<id>` | 主键映射 |
-| `<result>` | 普通字段映射 |
-| `<association>` | 一对一关联 |
-| `<collection>` | 一对多关联 |
-| `<discriminator>` | 鉴别器（少用） |
+### 3. 主键回填：`useGeneratedKeys` vs `selectKey`
 
-### 3. 主键回填
+| 方式 | 写法 | 开销 | 适用 |
+|---|---|---|---|
+| `useGeneratedKeys` | `<insert useGeneratedKeys="true" keyProperty="id">` | 0 次额外往返，走 JDBC `getGeneratedKeys()` | MySQL / SQL Server 自增主键 |
+| `<selectKey>` | `<selectKey keyProperty="id" resultType="long" order="BEFORE">` | 多一条 SQL | Oracle 序列、UUID 等无自增场景 |
 
 ```xml
-<insert id="insert" useGeneratedKeys="true" keyProperty="id">
-    INSERT INTO sys_user(username, password) VALUES(#{username}, #{password})
-</insert>
-```
-```java
-User u = new User();
-u.setUsername("test");
-mapper.insert(u);
-System.out.println(u.getId()); // 自动回填
-```
-
-**数据库不支持自增（如 Oracle 序列）：**
-```xml
+<!-- Oracle 序列：先取号再插入 -->
 <insert id="insert">
     <selectKey keyProperty="id" resultType="long" order="BEFORE">
         SELECT SEQ_USER.NEXTVAL FROM DUAL
@@ -795,84 +506,52 @@ System.out.println(u.getId()); // 自动回填
 </insert>
 ```
 
----
+> ⚠️ `<selectKey order="AFTER">` 在 MySQL 上常用于 `SELECT LAST_INSERT_ID()`，但它**依赖同一个连接**；连接池 + 事务没配对时会取到别人的 id。自增主键优先用 `useGeneratedKeys`。
 
-## 六、用 MyBatis 替换手写 JDBC
+## 七、用 MyBatis 替换手写 JDBC
 
-### 1. 对比
+### 1. 同样的 `findById`，代码量对比
 
-| 方面 | 手写 JDBC（Day5/Day8） | MyBatis |
-|------|------------------------|---------|
-| 连接管理 | 手动获取/关闭 | 框架管理 |
-| SQL | Java 字符串拼接 | XML 配置 |
-| 参数设置 | `ps.setXxx()` 逐个 | `#{}` 自动 |
-| 结果映射 | 手动 `mapRow` | 自动/resultMap |
-| 动态 SQL | StringBuilder 拼接 | `<if>` `<where>` 等标签 |
-| 主键回填 | `getGeneratedKeys` | `useGeneratedKeys` |
-| 分页 | 手写 LIMIT | 手写或 PageHelper |
-| 代码量 | 多 | 少 |
-| 可维护性 | 差 | 好 |
-
-### 2. UserDao 改造
-
-**原来（Day5 手写 JDBC）：**
 ```java
+// Day5 手写 JDBC
 public User findById(Long id) throws SQLException {
     String sql = "SELECT * FROM sys_user WHERE id = ?";
     try (Connection conn = DBUtil.getConnection();
          PreparedStatement ps = conn.prepareStatement(sql)) {
         ps.setLong(1, id);
         try (ResultSet rs = ps.executeQuery()) {
-            if (rs.next()) return mapRow(rs);
+            if (rs.next()) return mapRow(rs);     // mapRow 又是十几行
         }
     }
     return null;
 }
 ```
 
-**现在（MyBatis）：**
 ```java
-// 接口
+// MyBatis：接口一行 + XML 一行
 User findById(Long id);
-
-// XML
-<select id="findById" resultMap="userResultMap">
-    SELECT * FROM sys_user WHERE id = #{id}
-</select>
-
-// 调用
-User user = mapper.findById(id);
+// SELECT <include refid="baseColumns"/> FROM sys_user WHERE id = #{id}
 ```
 
-### 3. Service 层改造
+### 2. Service 层：这一阶段的样板代码
 
 ```java
-package com.example.service.impl;
-
-import com.example.dao.UserMapper;
-import com.example.entity.PageResult;
-import com.example.entity.User;
-import com.example.exception.BusinessException;
-import com.example.service.UserService;
-import com.example.util.MD5Util;
-import com.example.util.MyBatisUtil;
-import org.apache.ibatis.session.SqlSession;
-
-import java.util.List;
-
 public class UserServiceImpl implements UserService {
 
     @Override
-    public User login(String username, String password) {
-        try (SqlSession session = MyBatisUtil.openSession()) {
-            UserMapper mapper = session.getMapper(UserMapper.class);
-            User user = mapper.findByUsername(username);
-            if (user == null) return null;
-            if (user.getStatus() != null && user.getStatus() == 0) {
-                throw new BusinessException("账号已被禁用");
+    public void save(User user) {
+        try (SqlSession session = MyBatisUtil.openSession()) {     // 手动提交
+            try {
+                UserMapper mapper = session.getMapper(UserMapper.class);
+                if (mapper.existsUsername(user.getUsername(), user.getId())) {
+                    throw new BusinessException("用户名已存在");
+                }
+                mapper.insert(user);
+                session.commit();                                   // 不写这句，库里查不到
+            } catch (RuntimeException e) {
+                session.rollback();
+                throw e;
             }
-            if (!MD5Util.matches(password, user.getPassword())) return null;
-            return user;
         }
     }
 
@@ -880,52 +559,27 @@ public class UserServiceImpl implements UserService {
     public PageResult<User> findByPage(String keyword, Integer status, int page, int size) {
         try (SqlSession session = MyBatisUtil.openSession()) {
             UserMapper mapper = session.getMapper(UserMapper.class);
-            int offset = (page - 1) * size;
-            List<User> list = mapper.findByPage(keyword, status, offset, size);
+            List<User> list = mapper.findByPage(keyword, status, (page - 1) * size, size);
             long total = mapper.countByCondition(keyword, status);
             return new PageResult<>(list, total, page, size);
         }
     }
-
-    @Override
-    public void save(User user) {
-        try (SqlSession session = MyBatisUtil.openSession()) {
-            try {
-                UserMapper mapper = session.getMapper(UserMapper.class);
-                if (mapper.existsUsername(user.getUsername(), null)) {
-                    throw new BusinessException("用户名已存在");
-                }
-                if (user.getPassword() == null || user.getPassword().isEmpty()) {
-                    throw new BusinessException("密码不能为空");
-                }
-                user.setPassword(MD5Util.encrypt(user.getPassword()));
-                mapper.insert(user);
-                session.commit();
-            } catch (Exception e) {
-                session.rollback();
-                throw e;
-            }
-        }
-    }
-
-    // 其他方法类似...
 }
 ```
 
-> 💡 目前每个方法都要 `openSession` / `commit` / `rollback`，很啰嗦。Day13 引入 Spring 后会自动管理 SqlSession 和事务。
+> 💡 每个方法都 `openSession` + `commit` + `rollback`，这就是"没有容器"的代价。Day13 引入 Spring 后，`SqlSession` 与事务由 `SqlSessionTemplate` 和 `@Transactional` 接管，这部分样板会整个消失。
 
-### 4. 事务处理（当前阶段）
+### 3. 这一阶段的事务边界
 
 ```java
 public void transfer(Long fromId, Long toId, BigDecimal amount) {
     try (SqlSession session = MyBatisUtil.openSession()) {
         try {
             UserMapper mapper = session.getMapper(UserMapper.class);
-            // 多个操作
             mapper.deduct(fromId, amount);
             mapper.add(toId, amount);
-            session.commit();
-        } catch (Exception e) {
+            session.commit();          // 两个 UPDATE 在同一个 Session 里才是一个事务
+        } catch (RuntimeException e) {
             session.rollback();
             throw e;
         }
@@ -933,106 +587,98 @@ public void transfer(Long fromId, Long toId, BigDecimal amount) {
 }
 ```
 
----
+关键点：**同一个 `SqlSession` = 同一个 `Connection` = 同一个事务**。把两次调用分别放进两个 `openSession()`，事务就没了。
 
-## 七、常见问题与排错
+### 4. 要不要改用注解
 
-| 问题 | 原因 | 解决 |
-|------|------|------|
-| `Invalid bound statement` | XML namespace 或 id 不匹配 | 检查 namespace=接口全限定名，id=方法名 |
-| `Mapper not found` | XML 未注册 | `mybatis-config.xml` 的 `<mappers>` 添加 |
-| 参数找不到 | 多参数没用 `@Param` | 加 `@Param` 注解 |
-| 字段映射为 null | 字段名与属性名不一致 | 开启 `mapUnderscoreToCamelCase` 或用 resultMap |
-| 主键未回填 | 未设 `useGeneratedKeys` | 加 `useGeneratedKeys="true" keyProperty="id"` |
-| 中文乱码 | URL 未设编码 | 加 `characterEncoding=utf8` |
-| 时区错误 | 未设 serverTimezone | 加 `serverTimezone=Asia/Shanghai` |
-| 增删改无效 | 未提交事务 | `session.commit()` 或用 `openSession(true)` |
-| SQL 日志不输出 | 未配 logImpl | 加 `<setting name="logImpl" value="STDOUT_LOGGING"/>` |
-| 资源未关闭 | 未 try-with-resources | 用 try-with-resources 包裹 SqlSession |
+注解版写起来短，但拼动态 SQL 只能靠字符串拼接，超三行就没法看：
 
----
-
-## 八、实践练习
-
-### 练习 1：基础 CRUD
-1. 按本文档搭建 MyBatis 环境
-2. 编写 UserMapper 接口和 XML
-3. 完成增删改查测试
-
-### 练习 2：条件查询
-1. 用 `<if>` `<where>` 实现多条件搜索
-2. 支持 keyword（用户名/昵称/邮箱）+ status
-3. 用 `<foreach>` 实现批量删除
-
-### 练习 3：结果映射
-1. 建一张字段名带下划线的表（如 `user_name`）
-2. 分别用 resultType（开驼峰）和 resultMap 映射
-3. 对比两种方式
-
-### 练习 4：事务验证
-1. 实现转账方法（两个 UPDATE）
-2. 中间抛异常，验证回滚
-3. 观察 commit/rollback 的效果
-
-### 练习 5：替换 Day8 项目
-1. 把 user-dao 模块的 UserDao 改为 MyBatis Mapper
-2. 删除手写的 JDBC 代码
-3. 保留 DBUtil 用于 Spring 整合前的过渡
-
-### 练习 6（进阶）：注解方式
 ```java
-@Select("SELECT * FROM sys_user WHERE id = #{id}")
-@Results({
-    @Result(column = "create_time", property = "createTime")
-})
-User findById(Long id);
+public interface UserMapper {
 
-@Insert("INSERT INTO sys_user(username, password) VALUES(#{username}, #{password})")
-@Options(useGeneratedKeys = true, keyProperty = "id")
-int insert(User user);
-```
-用注解实现同样的功能，对比 XML 方式。
+    @Select("SELECT id, username, create_time AS createTime FROM sys_user WHERE id = #{id}")
+    User findById(Long id);
 
----
-
-## 九、总结与拓展
-
-### 今日总结
-- **ORM** 把 Java 对象与数据库表映射，MyBatis 是半自动 ORM
-- **MyBatis 核心对象**：SqlSessionFactoryBuilder → SqlSessionFactory → SqlSession → Mapper
-- **配置**：`mybatis-config.xml` 全局配置，Mapper XML 写 SQL
-- **参数**：单参数 `#{任意名}`，多参数用 `@Param`
-- **`#{}` vs `${}`**：`#{}` 预编译防注入（值），`${}` 字符串拼接（表名/列名）
-- **结果映射**：resultType（自动）vs resultMap（手动/关联）
-- **动态 SQL**：`<if>` `<where>` `<set>` `<foreach>` 等（Day10 详解）
-- **主键回填**：`useGeneratedKeys` + `keyProperty`
-- **事务**：手动 `commit/rollback`，Day13 交给 Spring
-
-### 核心记忆点
-```
-配置：mybatis-config.xml + mapper/*.xml
-接口 + XML：namespace=接口全限定名，id=方法名
-参数：@Param("name") + #{name}
-取值：#{值} 安全，${表名/列名} 需白名单
-自动映射：mapUnderscoreToCamelCase=true
-主键回填：useGeneratedKeys="true" keyProperty="id"
-事务：openSession() → commit()/rollback()
-动态 SQL：<if> <where> <set> <foreach>
+    @Insert("INSERT INTO sys_user(username, password) VALUES(#{username}, #{password})")
+    @Options(useGeneratedKeys = true, keyProperty = "id")   // 等价于 XML 的 useGeneratedKeys
+    int insert(User user);
+}
 ```
 
-### MyBatis 的不足
-- XML 与接口分离，需保持同步
-- 复杂关联映射配置繁琐
-- 分页需手写或引入 PageHelper
-- 事务管理需手动或 Spring 托管
+| 场景 | 推荐 |
+|---|---|
+| 单表简单 CRUD、SQL 一两行 | 注解（省掉 XML 与接口同步的麻烦） |
+| 带 `<if>`/`<foreach>` 的动态 SQL | XML |
+| 关联映射（association/collection） | XML（注解要用 `@Results` 嵌套，可读性极差） |
 
-> 这些将在 Day10（动态 SQL、关联查询、PageHelper）和 Day13（Spring 整合）中解决。
+> 💡 实际项目一般是"XML 为主"，因为 SQL 改动频繁，放 XML 里改完不用重新编译接口，也方便 DBA 审 SQL。
 
-### 拓展阅读
-- [MyBatis 官方文档](https://mybatis.org/mybatis-3/zh/index.html)
-- [MyBatis 动态 SQL](https://mybatis.org/mybatis-3/zh/dynamic-sql.html)
-- [MyBatis-Spring 整合](https://mybatis.org/spring/zh/index.html)
-- [MyBatis-Plus](https://baomidou.com/)（MyBatis 增强工具）
+## 八、常见坑与排错
 
-### 明日预告
-Day10 将学习 **MyBatis 进阶**：动态 SQL 详解（`<if>` `<choose>` `<foreach>` `<sql>`）、一对一/一对多关联查询、延迟加载、一级/二级缓存、PageHelper 分页插件，并完成一个带关联查询的实战。
+| 现象 | 根因 | 排查/修复 |
+|---|---|---|
+| `BindingException: Invalid bound statement (not found): com.example.dao.UserMapper.findById` | `namespace` 与接口全限定名不一致，或 `<select id>` 与方法名不一致，或 XML 没被加载 | 先把 `logImpl` 打开看是否打印 SQL；核对 `namespace`+`id`；确认 `resources/mapper/` 被打进 `target/classes` |
+| `Could not find resource mybatis-config.xml` | 文件放在了 `src/main/java` 下，Maven 不拷贝 | 移到 `src/main/resources`，或配 `<resources>` |
+| `TypeException: Could not resolve type alias 'User'` | `typeAliases` 没配或包名写错 | 加 `<package name="com.example.entity"/>`，或直接写全限定名 |
+| `BindingException: Parameter 'keyword' not found. Available parameters are [arg0, arg1, param1, param2]` | 多参数没用 `@Param` | 每个参数加 `@Param("name")`，XML 用 `#{name}` |
+| `createTime` 永远是 `null`，其他字段正常 | 列名 `create_time` 没映射上 | 开 `mapUnderscoreToCamelCase`，或写 `resultMap`，或用别名 `AS createTime` |
+| `java.sql.SQLException: The server time zone value '?D1ú±ê×?ê±??' is unrecognized` | URL 缺 `serverTimezone` | 加 `serverTimezone=Asia/Shanghai` |
+| 中文写进库变成 `???` | URL 缺 `characterEncoding` | 加 `characterEncoding=utf8`（表也要 `utf8mb4`） |
+| `mapper.insert()` 返回 1，但刷新数据库没有数据 | 没 `commit()` | 用 `openSession()` 就显式 `session.commit()`，测试里可 `openSession(true)` |
+| `user.getId()` 回填后还是 `null` | 漏了 `useGeneratedKeys`/`keyProperty`，或 `keyProperty` 写的不是属性名 | `<insert useGeneratedKeys="true" keyProperty="id">` |
+| 控制台一条 SQL 都不打印 | 没配 `logImpl`，或 slf4j 绑定冲突 | 加 `logImpl=STDOUT_LOGGING`；检查是否同时引入了多个 slf4j 实现 |
+| `IllegalArgumentException: Result Maps collection already contains value for com.example.dao.UserMapper.userMap` | 同一份 XML 被加载两次（`<mappers>` 里同时配了 `package` 和 `resource`） | 只保留一种注册方式 |
+
+## 九、实战任务
+
+### 任务 1（基础）：把 CRUD 跑通
+按第二节搭好工程，完成 `UserMapper` 的六个方法，用 JUnit 断言：
+- 插入后 `user.getId() != null`；
+- `findById` 返回的 `createTime` 不为 `null`；
+- `deleteBatch` 返回受影响行数等于传入 id 个数。
+**验收**：控制台每个操作都能看到 `==> Preparing` 与 `==> Parameters` 两行，且参数值与你传的一致。
+
+### 任务 2（综合）：条件分页 + 唯一性校验
+实现 `findByPage(keyword, status, offset, size)` 与 `countByCondition`，要求：
+- keyword 同时匹配 `username`/`nickname`/`email`，且 keyword 为空时 SQL 里不出现 `AND`；
+- 分页参数来自 Service，XML 里只出现 `LIMIT #{size} OFFSET #{offset}`；
+- 新增用户时用 `existsUsername(username, excludeId)` 做唯一校验，编辑时排除自己。
+**验收**：把 keyword 传 `null`、`""`、`"测试"` 三种情况各跑一次，观察日志里最终 SQL 的 `WHERE` 变化。
+
+### 任务 3（进阶）：把 `order by` 做成安全接口
+新增 `findByOrder(column, direction)`：
+- XML 用 `${}`，Service 用 `Set.of` 白名单校验，非法值抛 `IllegalArgumentException`；
+- 再写一个"错误示范"：把 `${column}` 换成 `#{column}`，观察排序是否失效（而不是报错），并想清楚为什么。
+**验收**：传 `column="id; DROP TABLE sys_user"` 时被白名单拦下，数据库表还在；换成 `#{}` 时 SQL 正常执行但顺序不变。
+
+## 十、小结
+
+### 一句话记住
+1. 写 MyBatis 只有三件事要对上：`namespace`=接口全限定名、`id`=方法名、`#{}` 里的名字=`@Param` 名。
+2. 值用 `#{}`（变 `?`，防注入），标识符用 `${}`（拼串，必须白名单）。
+3. Mapper 没有实现类，`MapperProxy` 用 JDK 动态代理把方法调用翻译成 `sqlSession.selectOne("namespace.id", param)`。
+4. `mapUnderscoreToCamelCase=true` 能省掉 90% 的 `resultMap`；剩下 10% 是关联、主键合并和 TypeHandler。
+5. `SqlSession` 非线程安全、一次请求一个、用完必关；不 `commit()` 写操作就等于没执行。
+
+### 高频面试题
+
+**Q1：`#{}` 和 `${}` 的区别？**
+`#{}` 编译成 `?` 占位符，走 `PreparedStatement` 预编译，参数走二进制协议传输，不会被解析成 SQL 语法，天然防注入；`${}` 在解析期用 OGNL 取值后直接拼进 SQL 文本。所以 `${}` 只能用于表名、列名、`ORDER BY` 这类标识符，且必须白名单校验。
+
+**Q2：为什么 `ORDER BY #{col}` 不行？**
+预编译后 SQL 是 `ORDER BY ?`，`?` 的语义是"一个值"而非标识符，数据库把它当常量表达式，结果是**排序静默失效**（MySQL 不报错）。列名属于 SQL 语法，只能 `${}` + 白名单。
+
+**Q3：Mapper 接口没有实现类，方法怎么执行的？**
+`Configuration.getMapper()` 用 `MapperProxyFactory` 基于 JDK 动态代理生成代理对象；调用方法进 `MapperProxy.invoke()` → `MapperMethod.execute()`，按 `SqlCommandType` 调 `selectOne/selectList/update`，语句 id 是 `namespace + "." + 方法名`。所以接口方法不能重载。
+
+**Q4：单参数为什么 `#{任意名}` 都能取到值？**
+`ParamNameResolver.getNamedParams()` 在"只有 1 个参数且无 `@Param`"时直接返回参数对象本身，不包装成 Map；此时不存在属性名解析，名字写什么都不影响。多参数才会包 `ParamMap`。
+
+**Q5：`resultType` 和 `resultMap` 怎么选？**
+列名能靠"同名或下划线转驼峰"对上就用 `resultType`；出现无规律列名映射、关联对象、JOIN 多行需要按主键合并、自定义 `TypeHandler` 时必须 `resultMap`。
+
+**Q6：一级缓存什么时候失效？**
+`SqlSession` 关闭、执行 `commit()`/`rollback()`、执行任意增删改（会 `clearCache`）、手动 `session.clearCache()`、两次查询的 `Statement`/参数不同。默认开启，无需配置。
+
+### 明日衔接
+Day10 在此基础上补三件事：动态 SQL 的标签细节、`association`/`collection` 关联查询与 N+1、一级/二级缓存与 PageHelper 分页。

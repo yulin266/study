@@ -1,636 +1,173 @@
-# 第2周 
+# Day 14：综合项目 —— 博客系统（SSM 完整实战）
 
-## 项目目标
+> 主线：Day 13 把三个框架接上了 → 本篇用它们做完一个能演示的完整系统，重点是「只有整合起来才会暴露」的坑｜ 上一篇：Day 13 SSM 整合 · 下一篇：无（两周收官，学习路线见文末）
 
-用 **SSM（Spring + Spring MVC + MyBatis）** 完整实现一个博客系统，整合两周所学全部知识点，形成可运行、可演示、可扩展的完整项目。
+> 本篇不再讲 API 怎么用。假设你已经会 Spring MVC、会 SSM 整合，只讲**项目里真会踩、书上不写**的六件事：多对多怎么保证一致、点赞怎么防重、评论树怎么查、PageHelper 为什么把你的 count 改错、权限该在哪一层拦、一次请求到底走了哪些类。
 
-**涉及知识点：**
-- HTTP、RESTful、JSON（Day1）
-- Servlet 原理、请求响应（Day2-3）
-- JSP、EL、JSTL、MVC（Day4）
-- JDBC、连接池（Day5）
-- MySQL 建表、索引、分页（Day6）
-- 综合 CRUD（Day7）
-- Maven 多模块、分层架构（Day8）
-- MyBatis 基础与进阶（Day9-10）
-- Spring IoC/DI/AOP（Day11）
-- Spring MVC（Day12）
-- SSM 整合、声明式事务（Day13）
+## 一、需求与表设计
 
----
+### 1. 功能清单（够用就好）
 
-## 一、需求分析
+| 模块 | 做这些 | 明确不做 |
+|------|--------|----------|
+| 用户 | 注册、登录、注销、个人主页 | 找回密码、第三方登录 |
+| 文章 | 发布、编辑、删除、列表、详情 | 草稿箱、版本历史 |
+| 分类 | 增删改、按分类筛选 | 多级分类 |
+| 标签 | 增删、按标签筛选（多对多） | 标签合并 |
+| 评论 | 发表、回复、删除、列表 | 评论审核队列 |
+| 点赞 | 点赞/取消、计数 | 点赞通知 |
 
-### 1. 功能需求
+### 2. 表结构
 
-| 模块 | 功能 |
-|------|------|
-| 用户 | 注册、登录、注销、修改密码、查看个人主页 |
-| 文章 | 发布、编辑、删除、列表、详情、搜索、分页 |
-| 分类 | 新增、编辑、删除、按分类筛选文章 |
-| 标签 | 新增、删除、按标签筛选文章（多对多） |
-| 评论 | 发表评论、回复评论、删除评论、评论列表 |
-| 点赞 | 点赞/取消点赞、点赞数统计 |
-| 首页 | 热门文章、最新文章、分类导航、标签云 |
-| 后台 | 用户管理、文章管理、分类管理、评论管理 |
+六张表：`sys_user`、`category`、`tag`、`article`、`article_tag`、`comment`、`like_record`（七张，`article_tag` 和 `like_record` 是关联表）。
 
-### 2. 非功能需求
-
-- RESTful API + JSP 双模式
-- 分层架构（Controller / Service / DAO / Entity）
-- 声明式事务
-- 统一返回 `Result<T>`
-- 全局异常处理
-- 登录拦截
-- 参数校验
-- 分页查询
-- 防 SQL 注入、防 XSS
-
-### 3. 页面清单
-
-| 页面 | 路径 | 说明 |
-|------|------|------|
-| 首页 | `/` | 文章列表 + 分类 + 标签 |
-| 文章详情 | `/article/{id}` | 文章内容 + 评论 |
-| 登录 | `/login` | 登录表单 |
-| 注册 | `/register` | 注册表单 |
-| 个人主页 | `/user/{id}` | 用户信息 + 文章列表 |
-| 写文章 | `/article/write` | 发布文章（需登录） |
-| 后台首页 | `/admin` | 数据统计 |
-| 后台文章管理 | `/admin/articles` | 文章 CRUD |
-| 后台分类管理 | `/admin/categories` | 分类 CRUD |
-| 后台评论管理 | `/admin/comments` | 评论审核 |
-
----
-
-## 二、数据库设计
-
-### 1. 建表 SQL
+`sys_user`、`category`、`tag` 都是老三样（id + 业务列 + `create_time`），建表 SQL 略。下面三张是重点：
 
 ```sql
-CREATE DATABASE IF NOT EXISTS blog
-    DEFAULT CHARACTER SET utf8mb4
-    DEFAULT COLLATE utf8mb4_unicode_ci;
-USE blog;
-
--- 用户表
-CREATE TABLE `sys_user` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `username` VARCHAR(50) NOT NULL,
-    `password` VARCHAR(64) NOT NULL,
-    `nickname` VARCHAR(50),
-    `avatar` VARCHAR(255),
-    `email` VARCHAR(100),
-    `bio` VARCHAR(255) COMMENT '个人简介',
-    `role` VARCHAR(20) DEFAULT 'USER' COMMENT '角色：ADMIN/USER',
-    `status` TINYINT DEFAULT 1 COMMENT '1正常 0禁用',
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_username` (`username`),
-    KEY `idx_email` (`email`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
-
--- 分类表
-CREATE TABLE `category` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `name` VARCHAR(50) NOT NULL,
-    `description` VARCHAR(255),
-    `sort` INT DEFAULT 0,
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_name` (`name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='分类表';
-
--- 标签表
-CREATE TABLE `tag` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `name` VARCHAR(50) NOT NULL,
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_name` (`name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='标签表';
-
--- 文章表
+-- 文章：注意三个索引
 CREATE TABLE `article` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `title` VARCHAR(200) NOT NULL,
-    `content` LONGTEXT NOT NULL,
-    `summary` VARCHAR(500),
-    `cover` VARCHAR(255),
-    `user_id` BIGINT NOT NULL,
-    `category_id` BIGINT,
-    `views` INT DEFAULT 0,
-    `likes` INT DEFAULT 0,
+    `id`            BIGINT PRIMARY KEY AUTO_INCREMENT,
+    `title`         VARCHAR(200) NOT NULL,
+    `content`       LONGTEXT     NOT NULL,
+    `summary`       VARCHAR(500),
+    `user_id`       BIGINT       NOT NULL,
+    `category_id`   BIGINT,
+    `views`         INT DEFAULT 0,
+    `likes`         INT DEFAULT 0,
     `comment_count` INT DEFAULT 0,
-    `status` TINYINT DEFAULT 1 COMMENT '1发布 0草稿 2删除',
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    KEY `idx_user_id` (`user_id`),
-    KEY `idx_category_id` (`category_id`),
-    KEY `idx_create_time` (`create_time`),
-    KEY `idx_status_create` (`status`, `create_time`),
+    `status`        TINYINT DEFAULT 1 COMMENT '1发布 0草稿 2删除',
+    `create_time`   DATETIME DEFAULT CURRENT_TIMESTAMP,
+    KEY `idx_status_create` (`status`, `create_time`),  -- 首页列表就是它
+    KEY `idx_user_id` (`user_id`),                      -- 个人主页
     FULLTEXT KEY `ft_title_content` (`title`, `content`) WITH PARSER ngram
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文章表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 文章标签关联
+-- 文章-标签：联合主键本身就是唯一索引
 CREATE TABLE `article_tag` (
     `article_id` BIGINT NOT NULL,
-    `tag_id` BIGINT NOT NULL,
+    `tag_id`     BIGINT NOT NULL,
     PRIMARY KEY (`article_id`, `tag_id`),
-    KEY `idx_tag_id` (`tag_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文章标签关联';
+    KEY `idx_tag_id` (`tag_id`)          -- 反查「某标签下所有文章」必须单独建
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 评论表
-CREATE TABLE `comment` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `article_id` BIGINT NOT NULL,
-    `user_id` BIGINT NOT NULL,
-    `parent_id` BIGINT DEFAULT NULL COMMENT '父评论 ID',
-    `content` VARCHAR(1000) NOT NULL,
-    `status` TINYINT DEFAULT 1 COMMENT '1正常 0删除',
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    KEY `idx_article_id` (`article_id`),
-    KEY `idx_user_id` (`user_id`),
-    KEY `idx_parent_id` (`parent_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评论表';
-
--- 点赞记录表
+-- 点赞记录：唯一索引是防重的唯一可靠手段
 CREATE TABLE `like_record` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `user_id` BIGINT NOT NULL,
+    `id`         BIGINT PRIMARY KEY AUTO_INCREMENT,
+    `user_id`    BIGINT NOT NULL,
     `article_id` BIGINT NOT NULL,
     `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY `uk_user_article` (`user_id`, `article_id`),
     KEY `idx_article_id` (`article_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='点赞记录';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 初始化数据
-INSERT INTO `sys_user` (username, password, nickname, role, status) VALUES
-('admin', 'e10adc3949ba59abbe56e057f20f883e', '管理员', 'ADMIN', 1),
-('zhangsan', 'e10adc3949ba59abbe56e057f20f883e', '张三', 'USER', 1),
-('lisi', 'e10adc3949ba59abbe56e057f20f883e', '李四', 'USER', 1);
+-- 评论：parent_id 自关联，NULL 表示一级评论
+CREATE TABLE `comment` (
+    `id`          BIGINT PRIMARY KEY AUTO_INCREMENT,
+    `article_id`  BIGINT NOT NULL,
+    `user_id`     BIGINT NOT NULL,
+    `parent_id`   BIGINT DEFAULT NULL,
+    `content`     VARCHAR(1000) NOT NULL,
+    `status`      TINYINT DEFAULT 1,
+    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
+    KEY `idx_article_id` (`article_id`),
+    KEY `idx_parent_id` (`parent_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
 
-INSERT INTO `category` (name, description, sort) VALUES
-('Java', 'Java 相关技术', 1),
-('数据库', 'MySQL、Redis 等', 2),
-('前端', 'HTML、CSS、JS、Vue', 3),
-('算法', '数据结构与算法', 4);
+### 3. 三个设计决定及理由
 
-INSERT INTO `tag` (name) VALUES ('Java'), ('Spring'), ('MySQL'), ('Vue'), ('算法');
+- **`article_tag` 用联合主键 `(article_id, tag_id)`**，而不是 `id` 自增 + 唯一索引：省一个索引、天然防重复；**但反查必须另建 `idx_tag_id`**——联合索引 `(article_id, tag_id)` 只能从 `article_id` 出发，`WHERE tag_id = ?` 用不上它，会全表扫。
+- **`likes`、`comment_count` 冗余在 `article` 上**：列表页每行都要显示点赞数/评论数，实时 `COUNT(*)` 会变成 N+1 查询。代价是要保证计数和明细一致——靠事务和唯一索引（见 六、3）。
+- **软删除用 `status` 而不是 `DELETE`**：`status=2` 表示已删，列表查询带 `a.status = 1` 即可；好处是误删可恢复、评论不悬空。**代价**：所有查询都必须记得带 `status` 条件，忘一处就漏出已删文章——这也是「状态字段满天飞」的项目最容易翻车的地方。
 
-INSERT INTO `article` (title, content, summary, user_id, category_id, status) VALUES
+
+### 4. 初始化数据（方便反复测试）
+
+```sql
+INSERT INTO sys_user (username, password, nickname, role, status) VALUES
+('admin',    'e10adc3949ba59abbe56e057f20f883e', '管理员', 'ADMIN', 1),
+('zhangsan', 'e10adc3949ba59abbe56e057f20f883e', '张三',   'USER',  1);
+
+INSERT INTO category (name, description, sort) VALUES
+('Java', 'Java 相关', 1), ('数据库', 'MySQL/Redis', 2), ('前端', 'HTML/CSS/JS', 3);
+
+INSERT INTO tag (name) VALUES ('Java'), ('Spring'), ('MySQL'), ('Vue');
+
+INSERT INTO article (title, content, summary, user_id, category_id, status) VALUES
 ('Spring IoC 详解', 'IoC 是 Spring 的核心...', 'Spring IoC 入门', 1, 1, 1),
-('MySQL 索引原理', 'B+ 树是索引的核心...', '索引原理详解', 1, 2, 1),
-('Vue3 组合式 API', 'setup 是 Vue3 的核心...', 'Vue3 入门', 2, 3, 1);
+('MySQL 索引原理', 'B+ 树是索引的核心...', '索引原理详解', 1, 2, 1);
 
-INSERT INTO `article_tag` (article_id, tag_id) VALUES (1,1),(1,2),(2,3),(3,4);
+INSERT INTO article_tag (article_id, tag_id) VALUES (1,1),(1,2),(2,3);
 ```
 
----
+上面那两个 `e10adc3949ba59abbe56e057f20f883e` 就是 `123456` 的 MD5 —— 记住这个值，调登录接口时能省一次注册。
 
-## 三、项目结构
+## 二、项目结构与一次请求的调用链
 
-采用 **Maven 单模块 + 分层包** 结构（Day8 讲过多模块，本项目用单模块简化部署）。
+### 1. 目录树（只标关键文件）
 
-```
+```text
 blog-system/
-├── pom.xml
+├── pom.xml                          # war 打包，Spring 6.1.6 + MyBatis 3.5.16
 └── src/main/
     ├── java/com/example/blog/
-    │   ├── config/
-    │   │   ├── WebAppInitializer.java
-    │   │   ├── RootConfig.java
-    │   │   └── WebConfig.java
-    │   ├── entity/
-    │   │   ├── User.java
-    │   │   ├── Article.java
-    │   │   ├── Category.java
-    │   │   ├── Tag.java
-    │   │   └── Comment.java
-    │   ├── vo/
-    │   │   ├── ArticleVO.java
-    │   │   ├── CommentVO.java
-    │   │   └── ArticleDetailVO.java
-    │   ├── dto/
-    │   │   ├── ArticleDTO.java
-    │   │   ├── CommentDTO.java
-    │   │   └── LoginDTO.java
-    │   ├── dao/
-    │   │   ├── UserMapper.java
-    │   │   ├── ArticleMapper.java
-    │   │   ├── CategoryMapper.java
-    │   │   ├── TagMapper.java
-    │   │   └── CommentMapper.java
-    │   ├── service/
-    │   │   ├── UserService.java
-    │   │   ├── ArticleService.java
-    │   │   ├── CategoryService.java
-    │   │   ├── TagService.java
-    │   │   ├── CommentService.java
-    │   │   └── impl/...
-    │   ├── controller/
-    │   │   ├── PageController.java
-    │   │   ├── UserController.java
-    │   │   ├── ArticleController.java
-    │   │   ├── CommentController.java
-    │   │   └── api/...
-    │   ├── common/
-    │   │   ├── Result.java
-    │   │   └── PageResult.java
-    │   ├── exception/
-    │   │   └── BusinessException.java
-    │   ├── handler/
-    │   │   └── GlobalExceptionHandler.java
-    │   ├── interceptor/
-    │   │   └── LoginInterceptor.java
-    │   └── util/
-    │       ├── MD5Util.java
-    │       └── MarkdownUtil.java (可选)
+    │   ├── config/                  # WebAppInitializer / RootConfig / WebConfig
+    │   ├── entity/                  # 与表一一对应：User Article Category Tag Comment
+    │   ├── dto/                     # 收请求：ArticleDTO CommentDTO LoginDTO
+    │   ├── vo/                      # 回响应：ArticleVO CommentVO（含连表字段）
+    │   ├── dao/                     # Mapper 接口，XML 在 resources/mapper/
+    │   ├── service/ + impl/         # 事务边界在这里
+    │   ├── controller/              # 页面用 @Controller，接口用 @RestController
+    │   ├── interceptor/             # LoginInterceptor
+    │   ├── handler/                 # GlobalExceptionHandler
+    │   ├── common/                  # Result / PageResult
+    │   └── exception/               # BusinessException
     ├── resources/
     │   ├── db.properties
     │   └── mapper/*.xml
     └── webapp/
-        ├── WEB-INF/views/
-        │   ├── index.jsp
-        │   ├── login.jsp
-        │   ├── register.jsp
-        │   ├── article-detail.jsp
-        │   ├── article-write.jsp
-        │   ├── user-home.jsp
-        │   ├── admin/
-        │   │   ├── dashboard.jsp
-        │   │   ├── article-list.jsp
-        │   │   └── category-list.jsp
-        │   └── common/
-        │       ├── header.jsp
-        │       └── footer.jsp
-        └── static/
-            ├── css/style.css
-            └── js/app.js
+        ├── WEB-INF/views/           # JSP，浏览器直接访问不到
+        └── static/                  # css/js，由 addResourceHandlers 放行
 ```
 
----
+包名的分界线就是**方向**：`dto` 只进不出、`vo` 只出不进、`entity` 只在 dao 和 service 之间走。搞混的典型症状：把 `Article` 直接返回给前端，`content` 里 2 万字全文传到列表页，还顺带把 `user_id` 暴露出去。
 
-## 四、pom.xml
+### 2. 一次「发文章」请求的完整调用链
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
-         http://maven.apache.org/xsd/maven-4.0.0.xsd">
-    <modelVersion>4.0.0</modelVersion>
-
-    <groupId>com.example</groupId>
-    <artifactId>blog-system</artifactId>
-    <version>1.0-SNAPSHOT</version>
-    <packaging>war</packaging>
-
-    <properties>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-
-        <spring.version>6.1.6</spring.version>
-        <mybatis.version>3.5.16</mybatis.version>
-        <mybatis-spring.version>3.0.3</mybatis-spring.version>
-        <mysql.version>8.3.0</mysql.version>
-        <hikari.version>5.1.0</hikari.version>
-        <pagehelper.version>6.1.0</pagehelper.version>
-        <servlet.version>6.0.0</servlet.version>
-        <jstl.version>3.0.0</jstl.version>
-        <jackson.version>2.17.0</jackson.version>
-        <validation.version>8.0.1.Final</validation.version>
-        <el.version>4.0.2</el.version>
-        <annotation.version>2.1.1</annotation.version>
-        <slf4j.version>2.0.13</slf4j.version>
-    </properties>
-
-    <dependencies>
-        <!-- Spring -->
-        <dependency>
-            <groupId>org.springframework</groupId>
-            <artifactId>spring-context</artifactId>
-            <version>${spring.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework</groupId>
-            <artifactId>spring-webmvc</artifactId>
-            <version>${spring.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework</groupId>
-            <artifactId>spring-jdbc</artifactId>
-            <version>${spring.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework</groupId>
-            <artifactId>spring-tx</artifactId>
-            <version>${spring.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework</groupId>
-            <artifactId>spring-aspects</artifactId>
-            <version>${spring.version}</version>
-        </dependency>
-
-        <!-- MyBatis -->
-        <dependency>
-            <groupId>org.mybatis</groupId>
-            <artifactId>mybatis</artifactId>
-            <version>${mybatis.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.mybatis</groupId>
-            <artifactId>mybatis-spring</artifactId>
-            <version>${mybatis-spring.version}</version>
-        </dependency>
-
-        <!-- 数据库 -->
-        <dependency>
-            <groupId>com.mysql</groupId>
-            <artifactId>mysql-connector-j</artifactId>
-            <version>${mysql.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>com.zaxxer</groupId>
-            <artifactId>HikariCP</artifactId>
-            <version>${hikari.version}</version>
-        </dependency>
-
-        <!-- 分页 -->
-        <dependency>
-            <groupId>com.github.pagehelper</groupId>
-            <artifactId>pagehelper</artifactId>
-            <version>${pagehelper.version}</version>
-        </dependency>
-
-        <!-- Web -->
-        <dependency>
-            <groupId>jakarta.servlet</groupId>
-            <artifactId>jakarta.servlet-api</artifactId>
-            <version>${servlet.version}</version>
-            <scope>provided</scope>
-        </dependency>
-        <dependency>
-            <groupId>jakarta.servlet.jsp.jstl</groupId>
-            <artifactId>jakarta.servlet.jsp.jstl-api</artifactId>
-            <version>${jstl.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.glassfish.web</groupId>
-            <artifactId>jakarta.servlet.jsp.jstl</artifactId>
-            <version>3.0.1</version>
-        </dependency>
-
-        <!-- JSON -->
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-            <version>${jackson.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.datatype</groupId>
-            <artifactId>jackson-datatype-jsr310</artifactId>
-            <version>${jackson.version}</version>
-        </dependency>
-
-        <!-- 校验 -->
-        <dependency>
-            <groupId>org.hibernate.validator</groupId>
-            <artifactId>hibernate-validator</artifactId>
-            <version>${validation.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.glassfish</groupId>
-            <artifactId>jakarta.el</artifactId>
-            <version>${el.version}</version>
-        </dependency>
-
-        <!-- 注解 -->
-        <dependency>
-            <groupId>jakarta.annotation</groupId>
-            <artifactId>jakarta.annotation-api</artifactId>
-            <version>${annotation.version}</version>
-        </dependency>
-
-        <!-- 日志 -->
-        <dependency>
-            <groupId>org.slf4j</groupId>
-            <artifactId>slf4j-simple</artifactId>
-            <version>${slf4j.version}</version>
-        </dependency>
-    </dependencies>
-
-    <build>
-        <finalName>blog-system</finalName>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-war-plugin</artifactId>
-                <version>3.4.0</version>
-            </plugin>
-        </plugins>
-    </build>
-</project>
+```text
+POST /api/articles   {"title":..,"tagIds":[1,2]}
+ │
+ ├─ ① CharacterEncodingFilter      设 UTF-8（否则中文标题变问号）
+ ├─ ② DispatcherServlet.doDispatch
+ │    ├─ HandlerMapping → HandlerExecutionChain{ArticleApiController#publish, LoginInterceptor}
+ │    ├─ LoginInterceptor.preHandle  没登录 → 401 JSON，直接 return false（不进入方法）
+ │    ├─ HandlerAdapter → RequestResponseBodyMethodProcessor
+ │    │     └─ MappingJackson2HttpMessageConverter 读 body → ArticleDTO
+ │    │     └─ @Valid 校验失败 → MethodArgumentNotValidException → 全局异常 → Result(400)
+ │    ├─ ArticleApiController.publish(dto, session)   session 里取 userId
+ │    ├─ ArticleServiceImpl.publish(dto, userId)      @Transactional 在这里开事务
+ │    │    ├─ articleMapper.insert(article)           XML: useGeneratedKeys 把 id 回填
+ │    │    ├─ articleTagMapper.batchInsert(id, tagIds) foreach 批量插入
+ │    │    └─ 提交；任一步抛异常 → 整体回滚
+ │    └─ @ResponseBody 返回值 → Jackson 序列化成 Result<Long>
+ └─ ③ 响应 200 {"code":200,"msg":"ok","data":15}
 ```
 
----
+> **💡 深挖：为什么事务边界必须落在 `Service`，而不是 `Controller`**
 
-## 五、配置类
+`@Transactional` 靠 AOP 代理生效，代理对象只在**从容器里取出来**的时候存在。`Controller` 里注入的 `articleService` 是代理对象，所以事务在 `publish()` 一进来就开了；如果写成 `Controller` 里手动 `articleMapper.insert()` + `articleTagMapper.batchInsert()`，那是两次独立 `SqlSession`、两个自动提交事务 —— 标签插失败时文章已经进库了。同理，`Service` 内部的 `this.otherMethod()` 拿的是原始对象，事务不生效（Day 13 已列，此处是它最真实的应用场景）。
 
-### 1. WebAppInitializer
+## 三、配置：与 Day 13 的差异
 
-```java
-package com.example.blog.config;
+Day 13 已经把 `RootConfig` / `WebConfig` / `WebAppInitializer` 讲透了，这里只列**本项目多出来的三处**：
 
-import org.springframework.web.filter.CharacterEncodingFilter;
-import org.springframework.web.servlet.support.AbstractAnnotationConfigDispatcherServletInitializer;
+| 位置 | 差异 | 为什么 |
+|------|------|--------|
+| `RootConfig` | `factory.setPlugins(new Interceptor[]{pageInterceptor})` | PageHelper 6 不再自动注册，必须手动挂到 `SqlSessionFactoryBean` |
+| `RootConfig` | `@Value("${jdbc.maxPoolSize:10}")` 带默认值 | 配置文件缺这一项时不至于启动失败（冒号后就是默认值） |
+| `WebConfig` | 拦截器 `excludePathPatterns("/", "/login", "/article/*", "/static/**", ...)` | 首页、详情页、静态资源必须匿名可访问，否则一进站就跳登录 |
 
-import jakarta.servlet.Filter;
-
-public class WebAppInitializer
-        extends AbstractAnnotationConfigDispatcherServletInitializer {
-
-    @Override
-    protected Class<?>[] getRootConfigClasses() {
-        return new Class[]{RootConfig.class};
-    }
-
-    @Override
-    protected Class<?>[] getServletConfigClasses() {
-        return new Class[]{WebConfig.class};
-    }
-
-    @Override
-    protected String[] getServletMappings() {
-        return new String[]{"/"};
-    }
-
-    @Override
-    protected Filter[] getServletFilters() {
-        CharacterEncodingFilter filter = new CharacterEncodingFilter();
-        filter.setEncoding("UTF-8");
-        filter.setForceEncoding(true);
-        return new Filter[]{filter};
-    }
-}
-```
-
-### 2. RootConfig
-
-```java
-package com.example.blog.config;
-
-import com.github.pagehelper.PageInterceptor;
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
-import org.apache.ibatis.plugin.Interceptor;
-import org.apache.ibatis.session.SqlSessionFactory;
-import org.mybatis.spring.SqlSessionFactoryBean;
-import org.mybatis.spring.annotation.MapperScan;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.annotation.*;
-import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
-import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.annotation.EnableTransactionManagement;
-
-import javax.sql.DataSource;
-import java.util.Properties;
-
-@Configuration
-@ComponentScan(
-        basePackages = "com.example.blog",
-        excludeFilters = @ComponentScan.Filter(
-                type = FilterType.ANNOTATION,
-                classes = org.springframework.stereotype.Controller.class
-        )
-)
-@MapperScan("com.example.blog.dao")
-@EnableTransactionManagement
-@PropertySource("classpath:db.properties")
-public class RootConfig {
-
-    @Value("${jdbc.driver}") private String driver;
-    @Value("${jdbc.url}") private String url;
-    @Value("${jdbc.username}") private String username;
-    @Value("${jdbc.password}") private String password;
-    @Value("${jdbc.maxPoolSize:10}") private int maxPoolSize;
-    @Value("${jdbc.minIdle:5}") private int minIdle;
-
-    @Bean
-    public static PropertySourcesPlaceholderConfigurer propertyConfigurer() {
-        return new PropertySourcesPlaceholderConfigurer();
-    }
-
-    @Bean
-    public DataSource dataSource() {
-        HikariConfig config = new HikariConfig();
-        config.setDriverClassName(driver);
-        config.setJdbcUrl(url);
-        config.setUsername(username);
-        config.setPassword(password);
-        config.setMaximumPoolSize(maxPoolSize);
-        config.setMinimumIdle(minIdle);
-        config.setConnectionTimeout(30000);
-        config.setIdleTimeout(600000);
-        config.setMaxLifetime(1800000);
-        config.setPoolName("BlogPool");
-        return new HikariDataSource(config);
-    }
-
-    @Bean
-    public SqlSessionFactory sqlSessionFactory(DataSource dataSource) throws Exception {
-        SqlSessionFactoryBean factory = new SqlSessionFactoryBean();
-        factory.setDataSource(dataSource);
-        factory.setTypeAliasesPackage("com.example.blog.entity");
-        factory.setMapperLocations(
-                new PathMatchingResourcePatternResolver()
-                        .getResources("classpath:mapper/*.xml")
-        );
-
-        org.apache.ibatis.session.Configuration configuration =
-                new org.apache.ibatis.session.Configuration();
-        configuration.setMapUnderscoreToCamelCase(true);
-        configuration.setCacheEnabled(true);
-        configuration.setLazyLoadingEnabled(true);
-        configuration.setAggressiveLazyLoading(false);
-        configuration.setLogImpl(org.apache.ibatis.logging.stdout.StdOutImpl.class);
-        factory.setConfiguration(configuration);
-
-        PageInterceptor pageInterceptor = new PageInterceptor();
-        Properties props = new Properties();
-        props.setProperty("helperDialect", "mysql");
-        props.setProperty("reasonable", "true");
-        pageInterceptor.setProperties(props);
-        factory.setPlugins(new Interceptor[]{pageInterceptor});
-
-        return factory.getObject();
-    }
-
-    @Bean
-    public PlatformTransactionManager transactionManager(DataSource dataSource) {
-        return new DataSourceTransactionManager(dataSource);
-    }
-}
-```
-
-### 3. WebConfig
-
-```java
-package com.example.blog.config;
-
-import com.example.blog.interceptor.LoginInterceptor;
-import org.springframework.context.annotation.*;
-import org.springframework.http.converter.HttpMessageConverter;
-import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
-import org.springframework.web.servlet.config.annotation.*;
-import org.springframework.web.servlet.view.InternalResourceViewResolver;
-
-import java.util.List;
-
-@Configuration
-@EnableWebMvc
-@ComponentScan("com.example.blog.controller")
-public class WebConfig implements WebMvcConfigurer {
-
-    @Bean
-    public InternalResourceViewResolver viewResolver() {
-        InternalResourceViewResolver resolver = new InternalResourceViewResolver();
-        resolver.setPrefix("/WEB-INF/views/");
-        resolver.setSuffix(".jsp");
-        return resolver;
-    }
-
-    @Override
-    public void addResourceHandlers(ResourceHandlerRegistry registry) {
-        registry.addResourceHandler("/static/**")
-                .addResourceLocations("/static/");
-    }
-
-    @Override
-    public void configureMessageConverters(List<HttpMessageConverter<?>> converters) {
-        Jackson2ObjectMapperBuilder builder = new Jackson2ObjectMapperBuilder();
-        converters.add(new MappingJackson2HttpMessageConverter(builder.build()));
-    }
-
-    @Override
-    public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new LoginInterceptor())
-                .addPathPatterns("/**")
-                .excludePathPatterns(
-                        "/", "/login", "/register", "/logout",
-                        "/article", "/article/*", "/category/**", "/tag/**",
-                        "/user/*",
-                        "/static/**",
-                        "/api/public/**"
-                );
-    }
-}
-```
-
-### 4. db.properties
+配套 `db.properties`：
 
 ```properties
 jdbc.driver=com.mysql.cj.jdbc.Driver
@@ -641,700 +178,384 @@ jdbc.maxPoolSize=10
 jdbc.minIdle=5
 ```
 
----
+> ⚠️ `WebConfig` 里配置 Jackson 用 **`extendMessageConverters`**，不要用 `configureMessageConverters`：后者会**清空默认转换器列表**，结果是 `String` 返回值被当成资源名，接口突然 404 或乱码（Day 12 详细讲过）。
+> ⚠️ `serverTimezone` 一定要写。不写时 MySQL 8 驱动连上去按服务器时区解释 `DATETIME`，页面上时间会差 8 小时——这类 bug 不会报错，只会在演示时被老师问一句「你这文章是昨晚八点发的？」
 
-## 六、Entity
+## 四、VO / DTO：什么时候真的需要
 
-### 1. User
+| 类型 | 进/出 | 用途 | 典型字段差异 |
+|------|-------|------|--------------|
+| `entity` | 内部 | 与表一一对应 | 全字段，含 `status`、`update_time` |
+| `dto` | 只进 | 接请求参数、承载校验注解 | 无 `id`（新增时）、有 `tagIds`（表里没有） |
+| `vo` | 只出 | 页面/接口展示 | 有 `authorNickname`、`tags`（连表来的） |
 
-```java
-package com.example.blog.entity;
-
-import java.io.Serializable;
-import java.time.LocalDateTime;
-
-public class User implements Serializable {
-    private Long id;
-    private String username;
-    private String password;
-    private String nickname;
-    private String avatar;
-    private String email;
-    private String bio;
-    private String role;
-    private Integer status;
-    private LocalDateTime createTime;
-    private LocalDateTime updateTime;
-
-    // getter/setter/toString
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
-    public String getUsername() { return username; }
-    public void setUsername(String username) { this.username = username; }
-    public String getPassword() { return password; }
-    public void setPassword(String password) { this.password = password; }
-    public String getNickname() { return nickname; }
-    public void setNickname(String nickname) { this.nickname = nickname; }
-    public String getAvatar() { return avatar; }
-    public void setAvatar(String avatar) { this.avatar = avatar; }
-    public String getEmail() { return email; }
-    public void setEmail(String email) { this.email = email; }
-    public String getBio() { return bio; }
-    public void setBio(String bio) { this.bio = bio; }
-    public String getRole() { return role; }
-    public void setRole(String role) { this.role = role; }
-    public Integer getStatus() { return status; }
-    public void setStatus(Integer status) { this.status = status; }
-    public LocalDateTime getCreateTime() { return createTime; }
-    public void setCreateTime(LocalDateTime createTime) { this.createTime = createTime; }
-    public LocalDateTime getUpdateTime() { return updateTime; }
-    public void setUpdateTime(LocalDateTime updateTime) { this.updateTime = updateTime; }
-}
-```
-
-### 2. Article
+小项目容易觉得 VO/DTO 是形式主义，直到你遇到这三件事：列表页要显示作者昵称（表里只有 `user_id`）、发布时要一次提交标签数组（表里是多行）、返回实体把密码 `password` 一起序列化给了前端。
 
 ```java
-package com.example.blog.entity;
-
-import java.io.Serializable;
-import java.time.LocalDateTime;
-import java.util.List;
-
-public class Article implements Serializable {
+// dto/ArticleDTO.java —— 只留字段和校验，setter 略
+public class ArticleDTO {
     private Long id;
+    @NotBlank(message = "标题不能为空") @Size(max = 200)
     private String title;
+    @NotBlank(message = "内容不能为空")
     private String content;
-    private String summary;
-    private String cover;
-    private Long userId;
+    @Size(max = 500) private String summary;
     private Long categoryId;
-    private Integer views;
-    private Integer likes;
-    private Integer commentCount;
+    private List<Long> tagIds;     // 表里没有这一列，靠它写 article_tag
     private Integer status;
-    private LocalDateTime createTime;
-    private LocalDateTime updateTime;
-
-    // 关联对象
-    private User author;
-    private Category category;
-    private List<Tag> tags;
-
-    // getter/setter
-    public Long getId() { return id; }
-    public void setId(Long id) { this.id = id; }
-    public String getTitle() { return title; }
-    public void setTitle(String title) { this.title = title; }
-    public String getContent() { return content; }
-    public void setContent(String content) { this.content = content; }
-    public String getSummary() { return summary; }
-    public void setSummary(String summary) { this.summary = summary; }
-    public String getCover() { return cover; }
-    public void setCover(String cover) { this.cover = cover; }
-    public Long getUserId() { return userId; }
-    public void setUserId(Long userId) { this.userId = userId; }
-    public Long getCategoryId() { return categoryId; }
-    public void setCategoryId(Long categoryId) { this.categoryId = categoryId; }
-    public Integer getViews() { return views; }
-    public void setViews(Integer views) { this.views = views; }
-    public Integer getLikes() { return likes; }
-    public void setLikes(Integer likes) { this.likes = likes; }
-    public Integer getCommentCount() { return commentCount; }
-    public void setCommentCount(Integer commentCount) { this.commentCount = commentCount; }
-    public Integer getStatus() { return status; }
-    public void setStatus(Integer status) { this.status = status; }
-    public LocalDateTime getCreateTime() { return createTime; }
-    public void setCreateTime(LocalDateTime createTime) { this.createTime = createTime; }
-    public LocalDateTime getUpdateTime() { return updateTime; }
-    public void setUpdateTime(LocalDateTime updateTime) { this.updateTime = updateTime; }
-    public User getAuthor() { return author; }
-    public void setAuthor(User author) { this.author = author; }
-    public Category getCategory() { return category; }
-    public void setCategory(Category category) { this.category = category; }
-    public List<Tag> getTags() { return tags; }
-    public void setTags(List<Tag> tags) { this.tags = tags; }
 }
 ```
 
-### 3. Category、Tag、Comment（略，结构类似）
-
 ```java
-public class Category {
-    private Long id;
-    private String name;
-    private String description;
-    private Integer sort;
-    private LocalDateTime createTime;
-    // getter/setter
-}
-
-public class Tag {
-    private Long id;
-    private String name;
-    private LocalDateTime createTime;
-    // getter/setter
-}
-
-public class Comment {
-    private Long id;
-    private Long articleId;
-    private Long userId;
-    private Long parentId;
-    private String content;
-    private Integer status;
-    private LocalDateTime createTime;
-    // 关联
-    private User user;
-    private User parentUser;
-    private Comment parent;
-    // getter/setter
-}
-```
-
----
-
-## 七、VO 与 DTO
-
-### 1. ArticleVO（列表展示）
-
-```java
-package com.example.blog.vo;
-
-import java.time.LocalDateTime;
-import java.util.List;
-
+// vo/ArticleVO.java —— 列表页专用的扁平结构，查一次 SQL 就能填满
 public class ArticleVO {
     private Long id;
     private String title;
     private String summary;
-    private String cover;
     private Integer views;
     private Integer likes;
     private Integer commentCount;
     private LocalDateTime createTime;
-    private String authorNickname;
-    private String authorAvatar;
-    private String categoryName;
-    private List<String> tags;
-    // getter/setter
+    private String authorNickname;   // 来自 LEFT JOIN sys_user
+    private String categoryName;     // 来自 LEFT JOIN category
+    private List<String> tags;       // 单独一条 SQL 补齐
 }
 ```
 
-### 2. ArticleDTO（新增/编辑）
+> 返回 `VO` 而不是 `entity` 还有一个隐性收益：**接口字段变更不再等于表结构变更**。以后 `article` 加一列「置顶权重」，只要不动 `ArticleVO`，前端一行代码都不用改。
+
+
+### 补充：`PageResult` —— 给分页结果收口
 
 ```java
-package com.example.blog.dto;
+public class PageResult<T> {
+    private List<T> list;
+    private long total;
+    private int pageNum;
+    private int pageSize;
+    private int pages;
 
-import jakarta.validation.constraints.*;
-import java.util.List;
+    public static <T> PageResult<T> of(PageInfo<T> info) {          // 单表查询直接转
+        PageResult<T> r = new PageResult<>();
+        r.list = info.getList();
+        r.total = info.getTotal();
+        r.pageNum = info.getPageNum();
+        r.pageSize = info.getPageSize();
+        r.pages = info.getPages();
+        return r;
+    }
 
-public class ArticleDTO {
-    private Long id;
-
-    @NotBlank(message = "标题不能为空")
-    @Size(max = 200)
-    private String title;
-
-    @NotBlank(message = "内容不能为空")
-    private String content;
-
-    @Size(max = 500)
-    private String summary;
-
-    private String cover;
-    private Long categoryId;
-    private List<Long> tagIds;
-    private Integer status;
-    // getter/setter
+    public static <T> PageResult<T> of(List<T> list, long total, int pageNum, int size) {
+        PageResult<T> r = new PageResult<>();                        // count 自己写时用这个
+        r.list = list;
+        r.total = total;
+        r.pageNum = pageNum;
+        r.pageSize = size;
+        r.pages = (int) Math.ceil((double) total / size);
+        return r;
+    }
 }
 ```
 
-### 3. CommentDTO
+两个 `of` 重载对应两种分页策略：单表查询用 `new PageInfo<>(list)` 让 PageHelper 算好 total；多表 JOIN（count 会被改写）就自己调 `countByCondition` 再走第二个重载。**页面上永远只认 `PageResult` 的五个字段**，将来换成分页插件还是两段式查询，JSP 一行不用改。
 
-```java
-package com.example.blog.dto;
 
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
+## 五、Mapper：动态条件 + 标签筛选
 
-public class CommentDTO {
-    @NotNull
-    private Long articleId;
-    private Long parentId;
+### 1. 列表查询（全篇最复杂的 SQL）
 
-    @NotBlank(message = "评论内容不能为空")
-    private String content;
-    // getter/setter
-}
+```xml
+<select id="findArticleList" resultType="com.example.blog.vo.ArticleVO">
+    SELECT a.id, a.title, a.summary, a.views, a.likes,
+           a.comment_count AS commentCount, a.create_time AS createTime,
+           u.nickname AS authorNickname, c.name AS categoryName
+    FROM article a
+    LEFT JOIN sys_user u ON a.user_id = u.id
+    LEFT JOIN category c ON a.category_id = c.id
+    <where>
+        a.status = 1
+        <if test="keyword != null and keyword != ''">
+            AND (a.title LIKE CONCAT('%', #{keyword}, '%')
+                 OR a.content LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <if test="categoryId != null">AND a.category_id = #{categoryId}</if>
+        <if test="userId != null">AND a.user_id = #{userId}</if>
+        <if test="tagId != null">
+            AND EXISTS (SELECT 1 FROM article_tag at
+                        WHERE at.article_id = a.id AND at.tag_id = #{tagId})
+        </if>
+    </where>
+    ORDER BY a.create_time DESC
+</select>
 ```
 
-### 4. LoginDTO
+两个细节：
+
+- **标签筛选用 `EXISTS` 而不是 `JOIN article_tag`**。用 `JOIN` 时，一篇文章有 3 个标签、筛某个标签会得到 1 行（没问题）；但如果同时 `JOIN` 了评论表，行数就会相乘，`COUNT` 和列表一起虚高。`EXISTS` 是「存不存在」的语义，不放大行数，这是多对多筛选的默认写法。
+- **`LIKE CONCAT('%', #{keyword}, '%')` 用 `#{}` 不用 `${}`**：`${}` 是字符串拼接，`keyword` 传 `' OR 1=1 --` 就是 SQL 注入；`#{}` 走 `PreparedStatement` 占位符。代价是 `LIKE '%x%'` 左模糊用不上索引——数据量上万再上全文索引或 ES，别在课程项目里提前优化。
+
+### 2. 接口清单：方法名就是文档
 
 ```java
-package com.example.blog.dto;
-
-import jakarta.validation.constraints.NotBlank;
-
-public class LoginDTO {
-    @NotBlank(message = "用户名不能为空")
-    private String username;
-
-    @NotBlank(message = "密码不能为空")
-    private String password;
-    // getter/setter
-}
-```
-
----
-
-## 八、DAO（Mapper）
-
-### 1. ArticleMapper
-
-```java
-package com.example.blog.dao;
-
-import com.example.blog.entity.Article;
-import com.example.blog.vo.ArticleVO;
-import org.apache.ibatis.annotations.Param;
-
-import java.util.List;
-
 public interface ArticleMapper {
-
-    /** 首页列表（含作者、分类） */
     List<ArticleVO> findArticleList(@Param("keyword") String keyword,
                                     @Param("categoryId") Long categoryId,
                                     @Param("tagId") Long tagId,
                                     @Param("userId") Long userId,
                                     @Param("status") Integer status);
 
-    /** 详情（含作者、分类、标签） */
-    Article findDetailById(Long id);
-
-    /** 标签列表 */
-    List<String> findTagNamesByArticleId(Long articleId);
-
-    int insert(Article article);
-
-    int update(Article article);
-
-    int deleteById(Long id);
-
-    int incrementViews(Long id);
-
-    int incrementLikes(Long id);
-
-    int decrementLikes(Long id);
-
-    int updateCommentCount(@Param("id") Long id, @Param("delta") int delta);
-
     long countByCondition(@Param("keyword") String keyword,
                           @Param("categoryId") Long categoryId,
+                          @Param("tagId") Long tagId,
                           @Param("userId") Long userId,
                           @Param("status") Integer status);
-}
-```
 
-### 2. ArticleMapper.xml
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
-  "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.example.blog.dao.ArticleMapper">
-
-    <!-- 列表：用子查询统计评论数、标签 -->
-    <select id="findArticleList" resultType="com.example.blog.vo.ArticleVO">
-        SELECT
-            a.id, a.title, a.summary, a.cover, a.views, a.likes,
-            a.comment_count AS commentCount,
-            a.create_time AS createTime,
-            u.nickname AS authorNickname,
-            u.avatar   AS authorAvatar,
-            c.name     AS categoryName
-        FROM article a
-        LEFT JOIN sys_user u ON a.user_id = u.id
-        LEFT JOIN category c ON a.category_id = c.id
-        <where>
-            a.status = 1
-            <if test="keyword != null and keyword != ''">
-                AND (a.title LIKE CONCAT('%', #{keyword}, '%')
-                     OR a.content LIKE CONCAT('%', #{keyword}, '%'))
-            </if>
-            <if test="categoryId != null">
-                AND a.category_id = #{categoryId}
-            </if>
-            <if test="userId != null">
-                AND a.user_id = #{userId}
-            </if>
-            <if test="tagId != null">
-                AND EXISTS (
-                    SELECT 1 FROM article_tag at
-                    WHERE at.article_id = a.id AND at.tag_id = #{tagId}
-                )
-            </if>
-            <if test="status != null">
-                AND a.status = #{status}
-            </if>
-        </where>
-        ORDER BY a.create_time DESC
-    </select>
-
-    <!-- 详情 -->
-    <resultMap id="articleDetailMap" type="com.example.blog.entity.Article">
-        <id column="id" property="id"/>
-        <result column="title" property="title"/>
-        <result column="content" property="content"/>
-        <result column="summary" property="summary"/>
-        <result column="cover" property="cover"/>
-        <result column="views" property="views"/>
-        <result column="likes" property="likes"/>
-        <result column="comment_count" property="commentCount"/>
-        <result column="create_time" property="createTime"/>
-        <association property="author" javaType="com.example.blog.entity.User">
-            <id column="u_id" property="id"/>
-            <result column="u_username" property="username"/>
-            <result column="u_nickname" property="nickname"/>
-            <result column="u_avatar" property="avatar"/>
-        </association>
-        <association property="category" javaType="com.example.blog.entity.Category">
-            <id column="c_id" property="id"/>
-            <result column="c_name" property="name"/>
-        </association>
-    </resultMap>
-
-    <select id="findDetailById" resultMap="articleDetailMap">
-        SELECT a.*,
-               u.id AS u_id, u.username AS u_username,
-               u.nickname AS u_nickname, u.avatar AS u_avatar,
-               c.id AS c_id, c.name AS c_name
-        FROM article a
-        LEFT JOIN sys_user u ON a.user_id = u.id
-        LEFT JOIN category c ON a.category_id = c.id
-        WHERE a.id = #{id}
-    </select>
-
-    <select id="findTagNamesByArticleId" resultType="string">
-        SELECT t.name
-        FROM tag t
-        INNER JOIN article_tag at ON t.id = at.tag_id
-        WHERE at.article_id = #{articleId}
-    </select>
-
-    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO article(title, content, summary, cover, user_id, category_id, status)
-        VALUES(#{title}, #{content}, #{summary}, #{cover}, #{userId}, #{categoryId}, #{status})
-    </insert>
-
-    <update id="update">
-        UPDATE article
-        <set>
-            <if test="title != null">title = #{title},</if>
-            <if test="content != null">content = #{content},</if>
-            <if test="summary != null">summary = #{summary},</if>
-            <if test="cover != null">cover = #{cover},</if>
-            <if test="categoryId != null">category_id = #{categoryId},</if>
-            <if test="status != null">status = #{status},</if>
-        </set>
-        WHERE id = #{id}
-    </update>
-
-    <delete id="deleteById">
-        DELETE FROM article WHERE id = #{id}
-    </delete>
-
-    <update id="incrementViews">
-        UPDATE article SET views = views + 1 WHERE id = #{id}
-    </update>
-
-    <update id="incrementLikes">
-        UPDATE article SET likes = likes + 1 WHERE id = #{id}
-    </update>
-
-    <update id="decrementLikes">
-        UPDATE article SET likes = likes - 1 WHERE id = #{id} AND likes &gt; 0
-    </update>
-
-    <update id="updateCommentCount">
-        UPDATE article SET comment_count = comment_count + #{delta} WHERE id = #{id}
-    </update>
-
-    <select id="countByCondition" resultType="long">
-        SELECT COUNT(*) FROM article a
-        <where>
-            <if test="status != null">a.status = #{status}</if>
-            <if test="keyword != null and keyword != ''">
-                AND (a.title LIKE CONCAT('%', #{keyword}, '%'))
-            </if>
-            <if test="categoryId != null">AND a.category_id = #{categoryId}</if>
-            <if test="userId != null">AND a.user_id = #{userId}</if>
-        </where>
-    </select>
-
-</mapper>
-```
-
-### 3. CommentMapper（含评论树）
-
-```java
-public interface CommentMapper {
-    List<CommentVO> findByArticleId(Long articleId);
-    Comment findById(Long id);
-    int insert(Comment comment);
+    Article findDetailById(Long id);
+    List<String> findTagNamesByArticleId(Long articleId);
+    long countByCategoryId(Long categoryId);
+    int insert(Article article);          // useGeneratedKeys 回填 id
+    int update(Article article);
     int deleteById(Long id);
-    int deleteByArticleId(Long articleId);
+    int incrementViews(Long id);
+    int incrementLikes(Long id);
+    int decrementLikes(Long id);          // XML 里带 likes > 0，防减成负数
+    int updateCommentCount(@Param("id") Long id, @Param("delta") int delta);
 }
 ```
 
-**CommentMapper.xml：**
+四条命名约定，照做能省很多沟通成本：`find*` 查集合或单条、`count*` 只回数字、`insert/update/delete*` 改数据、`increment*/decrement*` 是**原子的字段自增**——不要「查出来在内存里 +1 再 update」，那是教科书级的并发丢更新（两个请求同时读到 `likes=10`，都写回 11）。参数超过两个一律 `@Param` 命名，否则 XML 里只能写 `arg0`、`param1`。
+
+### 3. 详情：association 映射作者与分类
+
 ```xml
-<select id="findByArticleId" resultType="com.example.blog.vo.CommentVO">
-    SELECT c.id, c.article_id AS articleId, c.user_id AS userId,
-           c.parent_id AS parentId, c.content, c.create_time AS createTime,
-           u.nickname AS userNickname, u.avatar AS userAvatar,
-           pu.nickname AS parentNickname
-    FROM comment c
-    LEFT JOIN sys_user u ON c.user_id = u.id
-    LEFT JOIN comment p ON c.parent_id = p.id
-    LEFT JOIN sys_user pu ON p.user_id = pu.id
-    WHERE c.article_id = #{articleId} AND c.status = 1
-    ORDER BY c.create_time ASC
+<resultMap id="articleDetailMap" type="com.example.blog.entity.Article">
+    <id column="id" property="id"/>
+    <result column="comment_count" property="commentCount"/>
+    <association property="author" javaType="com.example.blog.entity.User">
+        <id column="u_id" property="id"/>
+        <result column="u_nickname" property="nickname"/>
+    </association>
+    <association property="category" javaType="com.example.blog.entity.Category">
+        <id column="c_id" property="id"/>
+        <result column="c_name" property="name"/>
+    </association>
+</resultMap>
+
+<select id="findDetailById" resultMap="articleDetailMap">
+    SELECT a.*, u.id AS u_id, u.nickname AS u_nickname,
+           c.id AS c_id, c.name AS c_name
+    FROM article a
+    LEFT JOIN sys_user u ON a.user_id = u.id
+    LEFT JOIN category c ON a.category_id = c.id
+    WHERE a.id = #{id}
 </select>
 ```
 
----
+`a.*` 和 `u.id AS u_id` 必须**起别名**：两张表都有 `id`，不起别名时 MyBatis 按列名取值，主表的 `id` 会被关联表的 `id` 覆盖——症状是「文章详情页作者 ID 变成了文章 ID」。用 `<association>` 时列名冲突永远显式 `AS`，这条经验值 30 分钟调试。
 
-## 九、Service 层（含事务）
+> **💡 深挖：PageHelper 遇到多表 JOIN，为什么会把你的 count 改错**
 
-### 1. ArticleServiceImpl
+`PageHelper.startPage()` 的原理是拦截 `Executor.query`，把原 SQL 改写成两条：`SELECT count(0) FROM (原SQL) tmp_count`（默认）和带 `LIMIT` 的分页语句。它对**简单单表**会做智能简化——把 `SELECT` 列换成 `count(0)`、把 `ORDER BY` 删掉。但遇到 `LEFT JOIN` + 子查询时，简化可能生成 `SELECT count(0) FROM article a LEFT JOIN ...`，行数被关联表放大，于是「共 53 条」而实际只有 20 篇。
+
+三种解法，按推荐顺序：
+
+1. **把 `count` 语句写死**（最稳）：`countByCondition` 单独一条 SQL、不连表、条件手写一遍，`PageInfo` 用 `new PageInfo<>(list)` 拿不到准确 total 时，就自己 new `PageResult<>(list, total, page, size)`。代价是多写一条 SQL，收益是 `total` 永远正确。
+2. `PageHelper.startPage(page, size, true)` 之后调 `PageHelper.stopPage()` 之类的手动控制——只在你确定 SQL 形状安全时可用。
+3. 分页前先把 id 捞出来再回表：`SELECT id FROM ... LIMIT` → `WHERE id IN (...)`，两段式，避免 JOIN 参与分页。
+
+判断标准很简单：**只要 `total` 的数值和你肉眼看数据库条数对不上，就是 count 被改写了**，不要去怀疑前端分页组件。
+
+## 六、Service 与事务：全篇的核心
+
+### 1. 权限校验放在 Service，不放在 Controller
 
 ```java
-package com.example.blog.service.impl;
-
-import com.example.blog.common.PageResult;
-import com.example.blog.dao.ArticleMapper;
-import com.example.blog.dao.ArticleTagMapper;
-import com.example.blog.dao.TagMapper;
-import com.example.blog.dto.ArticleDTO;
-import com.example.blog.entity.Article;
-import com.example.blog.entity.Tag;
-import com.example.blog.exception.BusinessException;
-import com.example.blog.service.ArticleService;
-import com.example.blog.vo.ArticleVO;
-import com.github.pagehelper.PageHelper;
-import com.github.pagehelper.PageInfo;
-import org.springframework.beans.BeanUtils;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
-import java.util.List;
-
-@Service
-public class ArticleServiceImpl implements ArticleService {
-
-    private final ArticleMapper articleMapper;
-    private final TagMapper tagMapper;
-    private final ArticleTagMapper articleTagMapper;
-
-    @Autowired
-    public ArticleServiceImpl(ArticleMapper articleMapper,
-                              TagMapper tagMapper,
-                              ArticleTagMapper articleTagMapper) {
-        this.articleMapper = articleMapper;
-        this.tagMapper = tagMapper;
-        this.articleTagMapper = articleTagMapper;
+@Transactional(rollbackFor = Exception.class)
+public void update(ArticleDTO dto, Long userId) {
+    Article old = articleMapper.findDetailById(dto.getId());
+    if (old == null) throw new BusinessException(404, "文章不存在");
+    if (!old.getUserId().equals(userId)) {
+        throw new BusinessException(403, "无权编辑他人文章");   // 只有作者本人能改
     }
-
-    @Override
-    public PageResult<ArticleVO> findPage(String keyword, Long categoryId,
-                                          Long tagId, Long userId,
-                                          Integer status, int page, int size) {
-        PageHelper.startPage(page, size);
-        List<ArticleVO> list = articleMapper.findArticleList(
-                keyword, categoryId, tagId, userId, status);
-
-        // 补充标签
-        for (ArticleVO vo : list) {
-            vo.setTags(articleMapper.findTagNamesByArticleId(vo.getId()));
-        }
-
-        PageInfo<ArticleVO> info = new PageInfo<>(list);
-        return PageResult.of(info);
-    }
-
-    @Override
-    public Article findDetail(Long id) {
-        Article article = articleMapper.findDetailById(id);
-        if (article == null) {
-            throw new BusinessException(404, "文章不存在");
-        }
-        article.setTags(tagMapper.findByArticleId(id));
-        return article;
-    }
-
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public Long publish(ArticleDTO dto, Long userId) {
-        Article article = new Article();
-        BeanUtils.copyProperties(dto, article);
-        article.setUserId(userId);
-        if (article.getStatus() == null) article.setStatus(1);
-
-        articleMapper.insert(article);
-
-        // 保存标签关联
-        if (dto.getTagIds() != null && !dto.getTagIds().isEmpty()) {
-            articleTagMapper.batchInsert(article.getId(), dto.getTagIds());
-        }
-        return article.getId();
-    }
-
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void update(ArticleDTO dto, Long userId) {
-        Article article = articleMapper.findDetailById(dto.getId());
-        if (article == null) throw new BusinessException("文章不存在");
-        if (!article.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权编辑他人文章");
-        }
-
-        Article update = new Article();
-        BeanUtils.copyProperties(dto, update);
-        articleMapper.update(update);
-
-        // 更新标签：先删后插
-        articleTagMapper.deleteByArticleId(dto.getId());
-        if (dto.getTagIds() != null && !dto.getTagIds().isEmpty()) {
-            articleTagMapper.batchInsert(dto.getId(), dto.getTagIds());
-        }
-    }
-
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void delete(Long id, Long userId) {
-        Article article = articleMapper.findDetailById(id);
-        if (article == null) throw new BusinessException("文章不存在");
-        if (!article.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权删除他人文章");
-        }
-        articleTagMapper.deleteByArticleId(id);
-        articleMapper.deleteById(id);
-    }
-
-    @Override
-    public void incrementViews(Long id) {
-        articleMapper.incrementViews(id);
+    articleMapper.update(toEntity(dto));
+    articleTagMapper.deleteByArticleId(dto.getId());       // 标签「先删后插」
+    if (dto.getTagIds() != null && !dto.getTagIds().isEmpty()) {
+        articleTagMapper.batchInsert(dto.getId(), dto.getTagIds());
     }
 }
 ```
 
-### 2. CommentServiceImpl（含事务）
+为什么在 Service 而不是 Controller：**接口层不止一个入口**。页面版 `ArticleController` 和接口版 `ArticleApiController` 都会调 `update`，校验只写一份才不会漏。在 Controller 里靠 `@PreAuthorize` 或手写 `if` 的项目，一旦加了新的入口（比如后台管理），权限就悄悄丢了。
+
+### 2. 发布文章：多对多关联必须同一个事务
 
 ```java
-@Service
-public class CommentServiceImpl implements CommentService {
-
-    private final CommentMapper commentMapper;
-    private final ArticleMapper articleMapper;
-
-    @Autowired
-    public CommentServiceImpl(CommentMapper commentMapper, ArticleMapper articleMapper) {
-        this.commentMapper = commentMapper;
-        this.articleMapper = articleMapper;
+@Transactional(rollbackFor = Exception.class)
+public Long publish(ArticleDTO dto, Long userId) {
+    Article article = toEntity(dto);
+    article.setUserId(userId);
+    if (article.getStatus() == null) article.setStatus(1);
+    articleMapper.insert(article);                    // useGeneratedKeys 回填 id
+    if (dto.getTagIds() != null && !dto.getTagIds().isEmpty()) {
+        articleTagMapper.batchInsert(article.getId(), dto.getTagIds());
     }
+    return article.getId();
+}
+```
 
-    @Override
-    public List<CommentVO> findByArticleId(Long articleId) {
-        return commentMapper.findByArticleId(articleId);
-    }
+```xml
+<insert id="insert" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO article(title, content, summary, user_id, category_id, status)
+    VALUES(#{title}, #{content}, #{summary}, #{userId}, #{categoryId}, #{status})
+</insert>
 
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void add(CommentDTO dto, Long userId) {
-        Comment c = new Comment();
-        c.setArticleId(dto.getArticleId());
-        c.setParentId(dto.getParentId());
-        c.setContent(dto.getContent());
-        c.setUserId(userId);
-        c.setStatus(1);
-        commentMapper.insert(c);
+<insert id="batchInsert">
+    INSERT INTO article_tag(article_id, tag_id) VALUES
+    <foreach collection="tagIds" item="tagId" separator=",">
+        (#{articleId}, #{tagId})
+    </foreach>
+</insert>
+```
 
-        // 评论数 +1
-        articleMapper.updateCommentCount(dto.getArticleId(), 1);
-    }
+> **💡 深挖：为什么「先 insert 文章 → 拿 id → 批量 insert 关联表」必须包在一个事务里**
 
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void delete(Long id, Long userId) {
-        Comment c = commentMapper.findById(id);
-        if (c == null) throw new BusinessException("评论不存在");
-        if (!c.getUserId().equals(userId)) {
-            throw new BusinessException(403, "无权删除他人评论");
-        }
-        commentMapper.deleteById(id);
-        articleMapper.updateCommentCount(c.getArticleId(), -1);
+`article_tag.article_id` 依赖主表刚生成的 id，这条链有三个天然的顺序约束：①`useGeneratedKeys` 只有在 `insert` 执行后才回填 `article.id`，所以拿不到 id 就没法写关联表；②两条 insert 是**两次独立的数据库操作**，没有事务时 MyBatis 各开一个连接、各自提交；③中间任何一步失败（标签 id 已被别人删掉触发外键约束、`tagIds` 里混进 `null`、连接池取连接超时）都会留下**只有文章没有标签**的半成品数据。
+
+这种数据最恶心的地方在于它不报错：文章正常显示，只是标签云里找不到它，用户重新编辑保存一次「又好了」，于是永久留在库里。所以 `batchInsert` 必须在 `publish` 的事务里，并且 `@Transactional(rollbackFor = Exception.class)` 要显式写——默认只回滚 `RuntimeException`，而 `SQLException` 是检查异常（Day 13 失效场景第 4 条）。
+
+`ExecutorType.BATCH` 的批量插入是另一个话题：它把 N 条 `INSERT` 攒成一个 `JDBC batch`，网络往返从 N 次降到 1 次，1 万行从「几十秒」到「一两秒」。但**它不能和已有的注解事务混用**（`Cannot change the ExecutorType when there is an existing transaction`），正确姿势是 `SqlSessionTemplate` 用 `BATCH` 另开一个 `SqlSession`，或者干脆走 `foreach` 多值 INSERT——本项目标签最多十来个，`foreach` 足够。
+
+### 3. 点赞：唯一索引 + 幂等
+
+```java
+@Transactional(rollbackFor = Exception.class)
+public boolean toggle(Long userId, Long articleId) {
+    try {
+        likeMapper.insert(userId, articleId);       // uk_user_article 兜底
+        articleMapper.incrementLikes(articleId);
+        return true;
+    } catch (DuplicateKeyException e) {
+        likeMapper.delete(userId, articleId);       // 已点赞 → 取消
+        articleMapper.decrementLikes(articleId);
+        return false;
     }
 }
 ```
 
-### 3. 点赞 Service（用唯一索引防重复）
+> **💡 深挖：为什么点赞防重必须靠数据库唯一索引，而不是「先查后插」**
+
+「先 `SELECT` 有没有点过，没有就 `INSERT`」在单线程下永远正确，在多线程/多标签页下必错：两个请求同时查到「没点过」，然后都去 `INSERT`，两条记录都进库，`likes` 加 2。这不是理论问题，是双击点赞按钮的常规操作。查和插之间的时间窗**任何应用层代码都关不上**，只有数据库的唯一索引能在写入瞬间做原子性判定。
+
+所以设计成：`UNIQUE KEY uk_user_article (user_id, article_id)`，插入冲突时 MySQL 抛 `DuplicateKeyException`（Spring 把 `SQLIntegrityConstraintViolationException` 翻译过来的），catch 到就当作「已点赞」走取消分支。这样接口天然幂等：同一个用户连点 5 次，结果是「赞-取消-赞-取消-赞」，计数永远和明细一致。
+
+一个必须注意的陷阱：**catch 在事务方法内部不会回滚，但当前事务已经被标记为 rollback-only**。上面这段代码能用，是因为 `insert` 失败那条 SQL 本身没有改任何数据，后续 `delete` + `decrementLikes` 在同一事务里提交没有问题；但如果 `insert` 之前还做了别的写操作，Spring 会在提交时抛 `UnexpectedRollbackException`。更安全的做法是把「查重」和「写」拆成两个事务方法（或直接 `INSERT ... ON DUPLICATE KEY UPDATE`），让冲突只影响一条语句。
+
+### 4. 评论树：递归查询 vs 一次查全量
+
+一级评论 + 无限层回复，表里只有一个 `parent_id`。两种查法：
+
+| 方案 | 做法 | 查询次数 | 适合 |
+|------|------|----------|------|
+| 递归查询 | 每条评论再查一次子评论 | 1 + N（N=评论数） | 树深、评论上万 |
+| 一次查全量 + 内存组树 | `WHERE article_id=?` 一次拿回，Java 里按 `parent_id` 挂孩子 | 1 | 文章详情页，评论几十~几百 |
+
+```java
+// 一次查全量，内存组树（推荐给课程项目）
+public List<CommentVO> findTree(Long articleId) {
+    List<CommentVO> all = commentMapper.findByArticleId(articleId);  // 一条 SQL
+    Map<Long, CommentVO> byId = all.stream()
+            .collect(Collectors.toMap(CommentVO::getId, c -> c));
+    List<CommentVO> roots = new ArrayList<>();
+    for (CommentVO c : all) {
+        if (c.getParentId() == null) {
+            roots.add(c);
+        } else {
+            CommentVO parent = byId.get(c.getParentId());
+            if (parent != null) parent.getChildren().add(c);
+        }
+    }
+    return roots;
+}
+```
+
+> **💡 深挖：为什么课程项目应该用「一次查全量在内存组树」**
+
+递归查询的问题不是慢，是**不可控**：每层一次 SQL，N+1；如果有人在数据里造了个环（`parent_id` 指回自己或互相指），递归直接栈溢出；MySQL 8 的 `WITH RECURSIVE` 能一次查完，但 MyBatis 映射成树仍然要自己写映射逻辑，复杂度并不更低。
+
+内存组树则是**责任清晰**：数据库只负责「把这篇文章的评论都拿出来」，树结构是展示层的事。它天然免疫循环引用（找不到 `parent` 就当根），天然免疫深度（没有递归调用），一次数据库往返也最容易优化——加个 `idx_article_id` 就是索引扫描。唯一的代价是一次性把几百行读进内存，这在「一篇文章的评论」这个量级下完全不是问题。真正要换方案的门槛是「评论十万级、需要分页折叠」，那时才上 `WITH RECURSIVE` 或闭包表。
+
+
+### 5. 用户注册与登录：密码到底怎么存
 
 ```java
 @Service
-public class LikeServiceImpl implements LikeService {
+public class UserServiceImpl implements UserService {
 
-    private final LikeRecordMapper likeMapper;
-    private final ArticleMapper articleMapper;
-
-    @Autowired
-    public LikeServiceImpl(LikeRecordMapper likeMapper, ArticleMapper articleMapper) {
-        this.likeMapper = likeMapper;
-        this.articleMapper = articleMapper;
-    }
+    private static final String SALT = "blog@2024";   // 课程项目：盐写死即可
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public boolean toggle(Long userId, Long articleId) {
-        // 尝试插入
-        try {
-            likeMapper.insert(userId, articleId);
-            articleMapper.incrementLikes(articleId);
-            return true;
-        } catch (org.springframework.dao.DuplicateKeyException e) {
-            // 已点赞，取消
-            likeMapper.delete(userId, articleId);
-            articleMapper.decrementLikes(articleId);
-            return false;
+    public void register(RegisterDTO dto) {
+        if (userMapper.findByUsername(dto.getUsername()) != null) {
+            throw new BusinessException(400, "用户名已存在");
         }
+        User u = new User();
+        u.setUsername(dto.getUsername());
+        u.setNickname(dto.getNickname() == null ? dto.getUsername() : dto.getNickname());
+        u.setPassword(MD5Util.md5(dto.getPassword() + SALT));   // 加盐后再哈希
+        u.setRole("USER");
+        u.setStatus(1);
+        userMapper.insert(u);
+    }
+
+    @Override
+    public User login(String username, String rawPassword) {
+        User u = userMapper.findByUsername(username);
+        if (u == null || !u.getPassword().equals(MD5Util.md5(rawPassword + SALT))) {
+            return null;                       // 用户名错和密码错给同一个提示，别泄露账号是否存在
+        }
+        if (u.getStatus() == 0) throw new BusinessException(403, "账号已被禁用");
+        u.setPassword(null);                   // 绝不把密码哈希放进 Session
+        return u;
     }
 }
 ```
 
----
+- 注册的「先查重再插入」和点赞一样有并发窗，最终防线是 `uk_username` 唯一索引；`findByUsername` 只是为了给出友好提示。
+- **MD5 + 盐是课程项目的下限，不是正确答案**。真实项目用 BCrypt，它自带随机盐、可调计算强度；面试被问「MD5 存密码有什么问题」，答案是：无盐 MD5 可被彩虹表反查，MD5 计算太快，加盐只提高成本不改变算法缺陷。
+- 登录成功把 `User` 放 Session 前**先把 `password` 置 null**——否则整个会话期间密码哈希都在内存里，Session 一旦被序列化落盘就跟着出去了。
 
-## 十、Controller 层
+> ⚠️ 拦截器放行 `/article/*` 会**同时放行** `/article/write`，症状是「未登录也能打开写文章页，提交时才 401」。要么把写文章路径改成 `/write`，要么在 `excludePathPatterns` 里写精确模式如 `/article/[0-9]+`，只放行详情页。
 
-### 1. PageController（首页 + 静态页面）
+### 6. 分类与标签：最简单 Service 最容易漏的三件事
+
+```java
+@Service
+public class CategoryServiceImpl implements CategoryService {
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long id) {
+        long used = articleMapper.countByCategoryId(id);
+        if (used > 0) {
+            throw new BusinessException(400, "该分类下还有 " + used + " 篇文章，不能删除");
+        }
+        categoryMapper.deleteById(id);
+    }
+}
+```
+
+三件事：①**删除前查引用**，否则文章 `category_id` 悬空，详情页分类名显示空；②**名字唯一靠 `uk_name`**，`INSERT` 冲突抛 `DuplicateKeyException`，在全局异常里把它翻译成「分类已存在」而不是 500；③**标签是纯多对多**，删标签要么连 `article_tag` 一起删（同一事务），要么直接禁止删除有引用的标签——课程项目选后者更省事。
+
+## 七、Controller：页面与接口分成两套
+
+页面控制器（返回视图名）和接口控制器（返回 JSON）分开写，**同一份 Service**：
 
 ```java
 @Controller
 public class PageController {
-
     private final ArticleService articleService;
-    private final CategoryService categoryService;
-    private final TagService tagService;
-
-    @Autowired
-    public PageController(ArticleService articleService,
-                          CategoryService categoryService,
-                          TagService tagService) {
-        this.articleService = articleService;
-        this.categoryService = categoryService;
-        this.tagService = tagService;
-    }
+    // 构造器注入，@Autowired 可省
 
     @GetMapping("/")
     public String index(@RequestParam(required = false) String keyword,
@@ -1342,83 +563,30 @@ public class PageController {
                         @RequestParam(required = false) Long tagId,
                         @RequestParam(defaultValue = "1") int page,
                         Model model) {
-        PageResult<ArticleVO> pageResult = articleService.findPage(
-                keyword, categoryId, tagId, null, 1, page, 10);
-        model.addAttribute("pageResult", pageResult);
+        model.addAttribute("pageResult",
+                articleService.findPage(keyword, categoryId, tagId, null, 1, page, 10));
         model.addAttribute("categories", categoryService.findAll());
         model.addAttribute("tags", tagService.findAll());
-        model.addAttribute("keyword", keyword);
-        model.addAttribute("categoryId", categoryId);
-        model.addAttribute("tagId", tagId);
-        return "index";
+        return "index";                       // → /WEB-INF/views/index.jsp
     }
 
     @GetMapping("/article/{id}")
     public String detail(@PathVariable Long id, Model model) {
-        Article article = articleService.findDetail(id);
-        articleService.incrementViews(id);
-        model.addAttribute("article", article);
-        model.addAttribute("comments", commentService.findByArticleId(id));
+        model.addAttribute("article", articleService.findDetail(id));  // 查不到会抛 404
+        model.addAttribute("comments", commentService.findTree(id));
         return "article-detail";
-    }
-
-    @GetMapping("/article/write")
-    public String writePage(Model model) {
-        model.addAttribute("categories", categoryService.findAll());
-        model.addAttribute("tags", tagService.findAll());
-        return "article-write";
-    }
-
-    @GetMapping("/login")
-    public String loginPage() { return "login"; }
-
-    @GetMapping("/register")
-    public String registerPage() { return "register"; }
-
-    @GetMapping("/user/{id}")
-    public String userHome(@PathVariable Long id, Model model) {
-        model.addAttribute("user", userService.findById(id));
-        PageResult<ArticleVO> pageResult = articleService.findPage(
-                null, null, null, id, 1, 1, 10);
-        model.addAttribute("pageResult", pageResult);
-        return "user-home";
     }
 }
 ```
-
-### 2. ArticleApiController（RESTful）
 
 ```java
 @RestController
 @RequestMapping("/api/articles")
 public class ArticleApiController {
 
-    private final ArticleService articleService;
-
-    @Autowired
-    public ArticleApiController(ArticleService articleService) {
-        this.articleService = articleService;
-    }
-
-    @GetMapping
-    public Result<PageResult<ArticleVO>> list(
-            @RequestParam(required = false) String keyword,
-            @RequestParam(required = false) Long categoryId,
-            @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        return Result.success(articleService.findPage(
-                keyword, categoryId, null, null, 1, page, size));
-    }
-
-    @GetMapping("/{id}")
-    public Result<Article> detail(@PathVariable Long id) {
-        return Result.success(articleService.findDetail(id));
-    }
-
     @PostMapping
-    public Result<Long> publish(@RequestBody @Valid ArticleDTO dto,
-                                HttpSession session) {
-        User user = (User) session.getAttribute("loginUser");
+    public Result<Long> publish(@RequestBody @Valid ArticleDTO dto, HttpSession session) {
+        User user = (User) session.getAttribute("loginUser");   // 拦截器已保证非空
         return Result.success(articleService.publish(dto, user.getId()));
     }
 
@@ -1428,73 +596,36 @@ public class ArticleApiController {
                                HttpSession session) {
         dto.setId(id);
         User user = (User) session.getAttribute("loginUser");
-        articleService.update(dto, user.getId());
+        articleService.update(dto, user.getId());       // 权限在 Service 里查原对象判
         return Result.success();
     }
 
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable Long id, HttpSession session) {
-        User user = (User) session.getAttribute("loginUser");
-        articleService.delete(id, user.getId());
+        articleService.delete(id, ((User) session.getAttribute("loginUser")).getId());
         return Result.success();
     }
 
     @PostMapping("/{id}/like")
     public Result<Boolean> like(@PathVariable Long id, HttpSession session) {
-        User user = (User) session.getAttribute("loginUser");
-        return Result.success(likeService.toggle(user.getId(), id));
+        return Result.success(likeService.toggle(
+                ((User) session.getAttribute("loginUser")).getId(), id));
     }
 }
 ```
 
-### 3. CommentApiController
+三点约定：
 
-```java
-@RestController
-@RequestMapping("/api/comments")
-public class CommentApiController {
+- **`id` 从 `@PathVariable` 来，`userId` 从 `Session` 来**，绝不用请求体里的 `userId`。用请求体就是「谁都能编辑别人的文章」。
+- 页面版失败走重定向 + `RedirectAttributes` 提示（PRG 模式防刷新重复提交），接口版失败抛 `BusinessException` 交给全局异常——两套出口，别混。
+- 列表接口的 `page` / `size` 一定要有 `defaultValue`，否则 `?page=` 传空串直接 500（`IllegalArgumentException: For input string: ""`）。
 
-    private final CommentService commentService;
-
-    @Autowired
-    public CommentApiController(CommentService commentService) {
-        this.commentService = commentService;
-    }
-
-    @GetMapping("/article/{articleId}")
-    public Result<List<CommentVO>> list(@PathVariable Long articleId) {
-        return Result.success(commentService.findByArticleId(articleId));
-    }
-
-    @PostMapping
-    public Result<Void> add(@RequestBody @Valid CommentDTO dto, HttpSession session) {
-        User user = (User) session.getAttribute("loginUser");
-        commentService.add(dto, user.getId());
-        return Result.success();
-    }
-
-    @DeleteMapping("/{id}")
-    public Result<Void> delete(@PathVariable Long id, HttpSession session) {
-        User user = (User) session.getAttribute("loginUser");
-        commentService.delete(id, user.getId());
-        return Result.success();
-    }
-}
-```
-
-### 4. UserApiController（登录注册）
+### 补充：用户与评论接口控制器（Session 与 `@Valid`）
 
 ```java
 @RestController
 @RequestMapping("/api/users")
 public class UserApiController {
-
-    private final UserService userService;
-
-    @Autowired
-    public UserApiController(UserService userService) {
-        this.userService = userService;
-    }
 
     @PostMapping("/register")
     public Result<Void> register(@RequestBody @Valid RegisterDTO dto) {
@@ -1505,8 +636,8 @@ public class UserApiController {
     @PostMapping("/login")
     public Result<User> login(@RequestBody @Valid LoginDTO dto, HttpSession session) {
         User user = userService.login(dto.getUsername(), dto.getPassword());
-        if (user == null) return Result.error(401, "用户名或密码错误");
-        session.setAttribute("loginUser", user);
+        if (user == null) throw new BusinessException(401, "用户名或密码错误");
+        session.setAttribute("loginUser", user);      // 会话里只放脱敏后的对象
         return Result.success(user);
     }
 
@@ -1519,632 +650,362 @@ public class UserApiController {
     @GetMapping("/me")
     public Result<User> me(HttpSession session) {
         User user = (User) session.getAttribute("loginUser");
-        return user != null ? Result.success(user) : Result.error(401, "未登录");
+        if (user == null) throw new BusinessException(401, "未登录");
+        return Result.success(user);
     }
 }
 ```
-
----
-
-## 十一、拦截器 + 全局异常
-
-### 1. LoginInterceptor
 
 ```java
-package com.example.blog.interceptor;
+@RestController
+@RequestMapping("/api/comments")
+public class CommentApiController {
 
-import jakarta.servlet.http.*;
-import org.springframework.web.servlet.HandlerInterceptor;
-
-public class LoginInterceptor implements HandlerInterceptor {
-
-    @Override
-    public boolean preHandle(HttpServletRequest request,
-                             HttpServletResponse response,
-                             Object handler) throws Exception {
-        String uri = request.getRequestURI();
-        if (uri.startsWith("/static/")) return true;
-
-        HttpSession session = request.getSession(false);
-        Object user = session == null ? null : session.getAttribute("loginUser");
-
-        if (user == null) {
-            if (isAjax(request)) {
-                response.setStatus(401);
-                response.setContentType("application/json;charset=UTF-8");
-                response.getWriter().write("{\"code\":401,\"msg\":\"请先登录\"}");
-            } else {
-                response.sendRedirect(request.getContextPath() + "/login");
-            }
-            return false;
-        }
-        return true;
+    @GetMapping("/article/{articleId}")
+    public Result<List<CommentVO>> list(@PathVariable Long articleId) {
+        return Result.success(commentService.findTree(articleId));   // 直接返回树
     }
 
-    private boolean isAjax(HttpServletRequest request) {
-        return "XMLHttpRequest".equals(request.getHeader("X-Requested-With"))
-                || (request.getHeader("Accept") != null
-                    && request.getHeader("Accept").contains("application/json"));
+    @PostMapping
+    public Result<Void> add(@RequestBody @Valid CommentDTO dto, HttpSession session) {
+        User user = (User) session.getAttribute("loginUser");
+        commentService.add(dto, user.getId());
+        return Result.success();
     }
 }
 ```
 
-### 2. GlobalExceptionHandler
+登录接口这里**抛异常而不是返回 `Result.error(401, ...)`**，是因为「用户名或密码错误」在业务上是可预期错误，交给全局异常能保证所有接口的错误形状一致；而真正未登录（拦截器挡下的）走 HTTP 401，让前端 axios 拦截器统一跳登录页。两套语义别混：**HTTP 401 表示「你没身份」，`code:401` 表示「这次业务操作失败」**。
+
+## 八、拦截器、全局异常与 `Result<T>`：三道闸
+
+> **💡 深挖：登录校验、异常、返回值，三道闸各自负责什么**
+
+一个请求的失败有三种性质，对应三个处理位置，放错位置就会出现「有的接口返回 401 有的返回 200 里套 401」：
+
+| 闸口 | 位置 | 管什么 | 典型产物 |
+|------|------|--------|----------|
+| ① 拦截器 | `preHandle`，方法**之前** | 身份、权限前置：没登录直接挡 | 401 JSON 或重定向到登录页 |
+| ② 全局异常 | `@RestControllerAdvice` | 方法**内部**抛出的已知错误 | `Result(403, "无权编辑他人文章")` |
+| ③ 统一返回 | `Result<T>` 包装正常结果 | 成功路径的形状统一 | `{"code":200,"msg":"ok","data":...}` |
+
+```java
+public class LoginInterceptor implements HandlerInterceptor {
+    @Override
+    public boolean preHandle(HttpServletRequest req, HttpServletResponse resp, Object handler)
+            throws Exception {
+        HttpSession session = req.getSession(false);
+        Object user = session == null ? null : session.getAttribute("loginUser");
+        if (user != null) return true;
+
+        if (isAjax(req)) {                       // 接口请求：401 + JSON，前端能识别
+            resp.setStatus(401);
+            resp.setContentType("application/json;charset=UTF-8");
+            resp.getWriter().write("{\"code\":401,\"msg\":\"请先登录\"}");
+        } else {                                 // 页面请求：重定向，用户看到登录页
+            resp.sendRedirect(req.getContextPath() + "/login");
+        }
+        return false;                            // 中断：不进 Controller，也不走视图
+    }
+}
+```
+
+`return false` 之后 `postHandle` 和 `afterCompletion` 的行为要记清：**本拦截器的 `afterCompletion` 不会执行，后续拦截器的 `preHandle` 不会执行，Controller 和视图渲染都不会发生**——响应完全由你在 `preHandle` 里写的内容决定。这也是它比 Filter 好用的地方：Filter 里拿不到「这次请求将要进入哪个方法」，没法做「除了 `/api/public/**` 之外都要登录」这种基于映射的判断。
 
 ```java
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
     @ExceptionHandler(BusinessException.class)
-    public Result<Void> handleBusiness(BusinessException e) {
+    public Result<Void> handleBusiness(BusinessException e) {      // 业务异常：可预期
         return Result.error(e.getCode(), e.getMessage());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public Result<Void> handleValid(MethodArgumentNotValidException e) {
-        String msg = e.getBindingResult().getFieldError().getDefaultMessage();
+    public Result<Void> handleValid(MethodArgumentNotValidException e) {   // @Valid 失败
+        String msg = e.getBindingResult().getFieldErrors().stream()
+                .map(FieldError::getDefaultMessage)
+                .collect(Collectors.joining("；"));
         return Result.error(400, msg);
     }
 
     @ExceptionHandler(Exception.class)
-    public Result<Void> handleException(Exception e) {
-        e.printStackTrace();
-        return Result.error(500, "系统异常：" + e.getMessage());
+    public Result<Void> handleOther(Exception e) {                 // 兜底：不可预期
+        log.error("未捕获异常", e);                                 // 一定要打日志
+        return Result.error(500, "系统繁忙，请稍后再试");              // 别把 e.getMessage() 抛给用户
     }
 }
 ```
 
----
+两个细节：`@RestControllerAdvice` 只能处理**进入 Controller 之后**抛出的异常，拦截器里 `return false` 的 401、Filter 里抛的异常它都接不到；兜底分支不要把 `e.getMessage()` 直接返回前端，SQL 报错信息会暴露表名和字段名（`Unknown column 'a.statuss'` 直接把你的库结构送出去了）。
 
-## 十二、JSP 视图
+## 九、JSP 视图：只留三处关键
 
-### 1. 公共头 common/header.jsp
+视图层不逐页贴，三个必须掌握的写法：
 
 ```jsp
-<%@ page contentType="text/html;charset=UTF-8" %>
-<%@ taglib prefix="c" uri="jakarta.tags.core" %>
+<%-- ① 公共头：登录态判断 + 上下文路径 --%>
 <c:set var="ctx" value="${pageContext.request.contextPath}"/>
-<header class="site-header">
-    <div class="container">
-        <a href="${ctx}/" class="logo">我的博客</a>
-        <nav>
-            <a href="${ctx}/">首页</a>
-            <c:forEach items="${categories}" var="c" varStatus="st">
-                <c:if test="${st.index < 5}">
-                    <a href="${ctx}/?categoryId=${c.id}">${c.name}</a>
-                </c:if>
-            </c:forEach>
-        </nav>
-        <div class="user-area">
-            <c:choose>
-                <c:when test="${not empty sessionScope.loginUser}">
-                    <a href="${ctx}/article/write">写文章</a>
-                    <a href="${ctx}/user/${sessionScope.loginUser.id}">
-                        ${sessionScope.loginUser.nickname}
-                    </a>
-                    <a href="${ctx}/logout">退出</a>
-                </c:when>
-                <c:otherwise>
-                    <a href="${ctx}/login">登录</a>
-                    <a href="${ctx}/register">注册</a>
-                </c:otherwise>
-            </c:choose>
-        </div>
-    </div>
-</header>
+<c:choose>
+  <c:when test="${not empty sessionScope.loginUser}">
+    <a href="${ctx}/article/write">写文章</a>
+    <a href="${ctx}/user/${sessionScope.loginUser.id}">${sessionScope.loginUser.nickname}</a>
+  </c:when>
+  <c:otherwise><a href="${ctx}/login">登录</a></c:otherwise>
+</c:choose>
 ```
 
-### 2. 首页 index.jsp
-
 ```jsp
-<%@ page contentType="text/html;charset=UTF-8" %>
-<%@ taglib prefix="c" uri="jakarta.tags.core" %>
-<%@ taglib prefix="fmt" uri="jakarta.tags.fmt" %>
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <title>我的博客</title>
-    <link rel="stylesheet" href="${pageContext.request.contextPath}/static/css/style.css">
-</head>
-<body>
-<jsp:include page="common/header.jsp"/>
-
-<div class="container main-content">
-    <div class="article-list">
-        <h2>最新文章</h2>
-        <c:choose>
-            <c:when test="${empty pageResult.list}">
-                <p class="empty">暂无文章</p>
-            </c:when>
-            <c:otherwise>
-                <c:forEach items="${pageResult.list}" var="a">
-                    <div class="article-card">
-                        <h3>
-                            <a href="${ctx}/article/${a.id}">${a.title}</a>
-                        </h3>
-                        <p class="summary">${a.summary}</p>
-                        <div class="meta">
-                            <span>作者：${a.authorNickname}</span>
-                            <span>分类：${a.categoryName}</span>
-                            <span>浏览：${a.views}</span>
-                            <span>点赞：${a.likes}</span>
-                            <span>评论：${a.commentCount}</span>
-                            <span>
-                                <fmt:formatDate value="${a.createTime}"
-                                    pattern="yyyy-MM-dd HH:mm"/>
-                            </span>
-                        </div>
-                        <div class="tags">
-                            <c:forEach items="${a.tags}" var="t">
-                                <span class="tag">${t}</span>
-                            </c:forEach>
-                        </div>
-                    </div>
-                </c:forEach>
-            </c:otherwise>
-        </c:choose>
-
-        <!-- 分页 -->
-        <c:if test="${pageResult.pages > 1}">
-            <div class="pagination">
-                <c:if test="${pageResult.pageNum > 1}">
-                    <a href="${ctx}/?page=${pageResult.pageNum - 1}">上一页</a>
-                </c:if>
-                <span>第 ${pageResult.pageNum} / ${pageResult.pages} 页</span>
-                <c:if test="${pageResult.pageNum < pageResult.pages}">
-                    <a href="${ctx}/?page=${pageResult.pageNum + 1}">下一页</a>
-                </c:if>
-            </div>
-        </c:if>
-    </div>
-
-    <aside class="sidebar">
-        <div class="widget">
-            <h3>分类</h3>
-            <ul>
-                <c:forEach items="${categories}" var="c">
-                    <li><a href="${ctx}/?categoryId=${c.id}">${c.name}</a></li>
-                </c:forEach>
-            </ul>
-        </div>
-        <div class="widget">
-            <h3>标签</h3>
-            <div class="tag-cloud">
-                <c:forEach items="${tags}" var="t">
-                    <a href="${ctx}/?tagId=${t.id}" class="tag">${t.name}</a>
-                </c:forEach>
-            </div>
-        </div>
-    </aside>
-</div>
-</body>
-</html>
+<%-- ② 评论列表：父评论昵称用连表字段直接显示，不再递归 --%>
+<c:forEach items="${comments}" var="c">
+  <li>
+    <strong>${c.userNickname}</strong>
+    <c:if test="${not empty c.parentNickname}">回复 <strong>${c.parentNickname}</strong></c:if>
+    <p><c:out value="${c.content}"/></p>       <%-- 转义，防 XSS --%>
+  </li>
+</c:forEach>
 ```
 
-### 3. 文章详情 article-detail.jsp
+```javascript
+// ③ 点赞：fetch + X-Requested-With，让拦截器知道你期望 JSON
+async function toggleLike(id) {
+  const res = await fetch(`${ctx}/api/articles/${id}/like`, {
+    method: 'POST',
+    headers: { 'X-Requested-With': 'XMLHttpRequest' }   // 关键：拦截器靠它区分 AJAX
+  });
+  const data = await res.json();
+  if (data.code === 200) location.reload();
+  else alert(data.msg);
+}
+```
+
+- `${c.content}` 直接输出会被当 HTML 执行，注释里带 `<script>` 就是存储型 XSS。统一用 `<c:out>` 或 `${fn:escapeXml(...)}`。
+- 写文章的 `<input type="checkbox" name="tagIds" value="${t.id}">` 多选，JS 里用 `fd.getAll('tagIds').map(Number)` 才拿到数组；`fd.get('tagIds')` 只拿到第一个。
+- 所有 `href` 都要拼 `${ctx}`。部署在 `blog-system` 上下文时，`/article/1` 会跳到 `localhost:8080/article/1`（根路径），直接 404。
+
+
+### 补充：首页与写文章页骨架
 
 ```jsp
-<%@ page contentType="text/html;charset=UTF-8" %>
-<%@ taglib prefix="c" uri="jakarta.tags.core" %>
-<%@ taglib prefix="fmt" uri="jakarta.tags.fmt" %>
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <title>${article.title}</title>
-    <link rel="stylesheet" href="${pageContext.request.contextPath}/static/css/style.css">
-</head>
-<body>
+<%-- index.jsp：列表 + 侧栏，样式交给 css --%>
 <jsp:include page="common/header.jsp"/>
-
 <div class="container">
-    <article class="article-detail">
-        <h1>${article.title}</h1>
-        <div class="meta">
-            <span>作者：${article.author.nickname}</span>
-            <span>分类：${article.category.name}</span>
-            <span>浏览：${article.views}</span>
-            <span>点赞：${article.likes}</span>
-            <span>
-                <fmt:formatDate value="${article.createTime}"
-                    pattern="yyyy-MM-dd HH:mm"/>
-            </span>
-        </div>
-        <div class="tags">
-            <c:forEach items="${article.tags}" var="t">
-                <span class="tag">${t.name}</span>
-            </c:forEach>
-        </div>
-
-        <div class="content">${article.content}</div>
-
-        <div class="actions">
-            <button id="likeBtn" data-id="${article.id}">
-                点赞 (<span id="likeCount">${article.likes}</span>)
-            </button>
-        </div>
-    </article>
-
-    <section class="comments">
-        <h2>评论 (${article.commentCount})</h2>
-        <c:if test="${not empty sessionScope.loginUser}">
-            <form id="commentForm">
-                <input type="hidden" name="articleId" value="${article.id}">
-                <textarea name="content" placeholder="说点什么..." required></textarea>
-                <button type="submit">发表评论</button>
-            </form>
-        </c:if>
-        <c:if test="${empty sessionScope.loginUser}">
-            <p><a href="${ctx}/login">登录</a> 后发表评论</p>
-        </c:if>
-
-        <ul class="comment-list">
-            <c:forEach items="${comments}" var="c">
-                <li class="comment">
-                    <div class="comment-header">
-                        <strong>${c.userNickname}</strong>
-                        <c:if test="${not empty c.parentNickname}">
-                            回复 <strong>${c.parentNickname}</strong>
-                        </c:if>
-                        <span>
-                            <fmt:formatDate value="${c.createTime}"
-                                pattern="yyyy-MM-dd HH:mm"/>
-                        </span>
-                    </div>
-                    <p>${c.content}</p>
-                </li>
-            </c:forEach>
-        </ul>
-    </section>
+  <div class="article-list">
+    <c:forEach items="${pageResult.list}" var="a">
+      <div class="card">
+        <h3><a href="${ctx}/article/${a.id}">${a.title}</a></h3>
+        <p>${a.summary}</p>
+        <span>${a.authorNickname}</span> · <span>${a.categoryName}</span>
+        · <span>${a.views} 阅读</span>
+        <c:forEach items="${a.tags}" var="t"><span class="tag">${t}</span></c:forEach>
+      </div>
+    </c:forEach>
+    <c:if test="${pageResult.pages > 1}">
+      <c:if test="${pageResult.pageNum > 1}">
+        <a href="${ctx}/?page=${pageResult.pageNum - 1}&categoryId=${categoryId}&tagId=${tagId}&keyword=${keyword}">上一页</a>
+      </c:if>
+      <span>第 ${pageResult.pageNum}/${pageResult.pages} 页，共 ${pageResult.total} 篇</span>
+      <c:if test="${pageResult.pageNum < pageResult.pages}">
+        <a href="${ctx}/?page=${pageResult.pageNum + 1}&categoryId=${categoryId}&tagId=${tagId}&keyword=${keyword}">下一页</a>
+      </c:if>
+    </c:if>
+  </div>
+  <aside>
+    <c:forEach items="${categories}" var="c">
+      <a href="${ctx}/?categoryId=${c.id}">${c.name}</a>
+    </c:forEach>
+    <c:forEach items="${tags}" var="t">
+      <a href="${ctx}/?tagId=${t.id}">${t.name}</a>
+    </c:forEach>
+  </aside>
 </div>
-
-<script>
-    const ctx = '${pageContext.request.contextPath}';
-
-    // 点赞
-    document.getElementById('likeBtn').addEventListener('click', async () => {
-        const id = document.getElementById('likeBtn').dataset.id;
-        const res = await fetch(`${ctx}/api/articles/${id}/like`, {
-            method: 'POST',
-            headers: { 'X-Requested-With': 'XMLHttpRequest' }
-        });
-        const data = await res.json();
-        if (data.code === 200) {
-            const delta = data.data ? 1 : -1;
-            const span = document.getElementById('likeCount');
-            span.textContent = parseInt(span.textContent) + delta;
-        } else {
-            alert(data.msg);
-        }
-    });
-
-    // 评论
-    const form = document.getElementById('commentForm');
-    if (form) {
-        form.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const formData = new FormData(form);
-            const body = Object.fromEntries(formData);
-            const res = await fetch(`${ctx}/api/comments`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'XMLHttpRequest'
-                },
-                body: JSON.stringify(body)
-            });
-            const data = await res.json();
-            if (data.code === 200) {
-                location.reload();
-            } else {
-                alert(data.msg);
-            }
-        });
-    }
-</script>
-</body>
-</html>
 ```
-
-### 4. 写文章 article-write.jsp
 
 ```jsp
-<%@ page contentType="text/html;charset=UTF-8" %>
-<%@ taglib prefix="c" uri="jakarta.tags.core" %>
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <title>写文章</title>
-    <link rel="stylesheet" href="${pageContext.request.contextPath}/static/css/style.css">
-</head>
-<body>
-<jsp:include page="common/header.jsp"/>
-
-<div class="container">
-    <h1>写文章</h1>
-    <form id="articleForm">
-        <div class="form-group">
-            <label>标题</label>
-            <input type="text" name="title" required maxlength="200">
-        </div>
-        <div class="form-group">
-            <label>摘要</label>
-            <input type="text" name="summary" maxlength="500">
-        </div>
-        <div class="form-group">
-            <label>分类</label>
-            <select name="categoryId">
-                <option value="">请选择</option>
-                <c:forEach items="${categories}" var="c">
-                    <option value="${c.id}">${c.name}</option>
-                </c:forEach>
-            </select>
-        </div>
-        <div class="form-group">
-            <label>标签（可多选）</label>
-            <c:forEach items="${tags}" var="t">
-                <label class="checkbox">
-                    <input type="checkbox" name="tagIds" value="${t.id}"> ${t.name}
-                </label>
-            </c:forEach>
-        </div>
-        <div class="form-group">
-            <label>内容</label>
-            <textarea name="content" rows="20" required></textarea>
-        </div>
-        <button type="submit">发布</button>
-    </form>
-</div>
-
-<script>
-    const ctx = '${pageContext.request.contextPath}';
-    document.getElementById('articleForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const fd = new FormData(e.target);
-        const tagIds = fd.getAll('tagIds').map(Number);
-        const body = {
-            title: fd.get('title'),
-            summary: fd.get('summary'),
-            categoryId: fd.get('categoryId') ? Number(fd.get('categoryId')) : null,
-            content: fd.get('content'),
-            tagIds: tagIds
-        };
-        const res = await fetch(`${ctx}/api/articles`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Requested-With': 'XMLHttpRequest'
-            },
-            body: JSON.stringify(body)
-        });
-        const data = await res.json();
-        if (data.code === 200) {
-            location.href = `${ctx}/article/${data.data}`;
-        } else {
-            alert(data.msg);
-        }
-    });
-</script>
-</body>
-</html>
+<%-- article-write.jsp：标签用同名 checkbox 提交数组 --%>
+<form id="articleForm">
+  <input name="title" required maxlength="200" placeholder="标题">
+  <input name="summary" maxlength="500" placeholder="摘要">
+  <select name="categoryId">
+    <option value="">请选择分类</option>
+    <c:forEach items="${categories}" var="c">
+      <option value="${c.id}">${c.name}</option>
+    </c:forEach>
+  </select>
+  <c:forEach items="${tags}" var="t">
+    <label><input type="checkbox" name="tagIds" value="${t.id}">${t.name}</label>
+  </c:forEach>
+  <textarea name="content" rows="18" required></textarea>
+  <button type="submit">发布</button>
+</form>
 ```
 
----
+翻页链接把 `categoryId`、`tagId`、`keyword` 全带上——`PageController.index` 里已经把这三个放进了 `Model`，就是给这里用的。漏一个，翻页就变回「全站列表」。
 
-## 十三、测试与验收
+## 十、验收与 curl 自测
 
-### 1. 验收清单
+八条硬验收，一条不过就别说做完了：
 
-| 序号 | 功能 | 验收标准 |
-|------|------|----------|
-| 1 | 首页 | 展示文章列表，含作者、分类、标签、浏览量、评论数 |
-| 2 | 分页 | 分页正确，URL 带 page 参数 |
-| 3 | 分类筛选 | 点击分类显示该分类下文章 |
-| 4 | 标签筛选 | 点击标签显示该标签下文章 |
-| 5 | 搜索 | 关键词搜索标题/内容 |
-| 6 | 文章详情 | 显示内容、作者、分类、标签、评论 |
-| 7 | 浏览量 | 每次访问 +1 |
-| 8 | 登录 | 登录成功，Session 保存 |
-| 9 | 注册 | 用户名唯一校验，密码加密 |
-| 10 | 写文章 | 登录后可发布，标签关联正确 |
-| 11 | 编辑文章 | 仅作者可编辑 |
-| 12 | 删除文章 | 仅作者可删除 |
-| 13 | 评论 | 登录后可评论，评论数联动 |
-| 14 | 点赞 | 可点赞/取消，防重复 |
-| 15 | 拦截器 | 未登录访问写文章跳登录页 |
-| 16 | RESTful | 所有接口返回统一 `Result` |
-| 17 | 异常 | 业务异常返回友好提示 |
-| 18 | 事务 | 发布文章含标签，任一失败回滚 |
-| 19 | 中文 | 全站无乱码 |
-| 20 | 防注入 | 参数用 `#{}`，无 SQL 注入 |
+| # | 验收点 | 怎么验 |
+|---|--------|--------|
+| 1 | 首页列表带作者/分类/标签/浏览量，分页正确 | 点第二页，URL 变 `?page=2` |
+| 2 | 分类、标签、关键词三种筛选可叠加 | `?categoryId=1&tagId=2&keyword=Spring` |
+| 3 | 未登录访问 `/article/write` 跳登录页 | 无痕窗口直接开链接 |
+| 4 | 发布文章带 2 个标签，`article_tag` 有 2 行 | `SELECT * FROM article_tag WHERE article_id=?` |
+| 5 | 发布中途失败全部回滚 | Service 里 `batchInsert` 前 `throw new RuntimeException()`，两张表都无新数据 |
+| 6 | 同一用户连点 5 次赞，`likes` 与 `like_record` 一致 | 连点，再看 `SELECT COUNT(*) FROM like_record` |
+| 7 | 他人文章编辑接口返回 403 | 用另一个账号的 Cookie 调 `PUT /api/articles/{id}` |
+| 8 | 中文标题不乱码、发布时间不差 8 小时 | 发一篇中文标题，看详情页 |
 
-### 2. Postman 测试
+```bash
+# 登录 → 拿 Cookie
+curl -i -c cookie.txt -H "Content-Type: application/json" \
+  -d '{"username":"zhangsan","password":"123456"}' \
+  http://localhost:8080/blog-system/api/users/login
 
-**注册：**
-```
-POST http://localhost:8080/api/users/register
-Content-Type: application/json
+# 发文章（带标签）
+curl -b cookie.txt -H "Content-Type: application/json" \
+  -d '{"title":"测试","content":"内容","categoryId":1,"tagIds":[1,2]}' \
+  http://localhost:8080/blog-system/api/articles
 
-{"username":"newuser","password":"123456","nickname":"新用户","email":"new@example.com"}
+# 点赞两次（应为 赞→取消，且不抛 500）
+curl -b cookie.txt -X POST http://localhost:8080/blog-system/api/articles/1/like
+curl -b cookie.txt -X POST http://localhost:8080/blog-system/api/articles/1/like
 ```
 
-**登录：**
-```
-POST http://localhost:8080/api/users/login
-Content-Type: application/json
+## 十一、常见坑与排错
 
-{"username":"newuser","password":"123456"}
-```
+| 现象（具体报错/表现） | 根因 | 修复 |
+|------------------------|------|------|
+| 页面 CSS 全丢，`No mapping for GET /css/style.css` | 静态资源被 `DispatcherServlet` 接走 | `addResourceHandlers("/static/**")` + 拦截器 exclude |
+| 列表 `total` 是 53、实际 20 篇 | PageHelper 改写的 count 被 JOIN 放大 | count 单独写一条不连表的 SQL |
+| 详情页作者 ID 变成文章 ID | `a.id` 与 `u.id` 同名列覆盖 | 关联列全起别名 `u_id` |
+| 首页 500 `Unknown column 'a.statuss'` | XxxMapper.xml 手误，MyBatis 只报列名 | 看控制台打印的 SQL 原文 |
+| 发文章成功但标签没进库 | `publish` 上没有 `@Transactional`，或自调用绕过代理 | 事务放 Service 公有方法 + `rollbackFor` |
+| 连点两次赞 `likes` 变成 2、`like_record` 只有 1 行 | 没用唯一索引，先查后插有并发窗 | `uk_user_article` + catch `DuplicateKeyException` |
+| 评论回复不显示在某条评论下 | `findByArticleId` 按时间平铺返回，前端没组树 | 内存组树后返回 `children` |
+| `@Valid` 不生效，非法数据照进库 | Controller 少了 `@Valid`，或异常被 `catch` 吞了 | 加 `@Valid`，交给全局异常处理 |
+| 中文标题变成 `???` | `CharacterEncodingFilter` 没配或 `forceEncoding` 为 false | `getServletFilters()` 里配 UTF-8 强制 |
+| `Property 'sqlSessionFactory' ... are required` | `@MapperScan` 扫到了子容器 | Mapper 扫描只写在 `RootConfig` |
+| 时间差 8 小时 | JDBC URL 缺 `serverTimezone=Asia/Shanghai` | 补上 |
+| 未登录调接口返回登录页 HTML | `isAjax` 判断失效 | 前端请求带 `X-Requested-With` 或 `Accept: application/json` |
+| `Cannot change the ExecutorType when there is an existing transaction` | `BATCH` 执行器与注解事务混用 | 别混，或改 `foreach` 多值 INSERT |
+| 编辑文章把标签全丢了 | 忘了「先删后插」 | `deleteByArticleId` + `batchInsert` 同事务 |
 
-**发布文章：**
-```
-POST http://localhost:8080/api/articles
-Content-Type: application/json
-Cookie: JSESSIONID=xxx
+## 十二、递进式练习
 
-{"title":"测试文章","content":"内容","summary":"摘要","categoryId":1,"tagIds":[1,2]}
-```
+### 任务 1（基础）：跑通一条链路，约 1 小时
 
-**获取文章列表：**
-```
-GET http://localhost:8080/api/articles?page=1&size=5
-```
+发一篇带 2 个标签的文章，用 `curl` 查到 `article` 和 `article_tag` 都有数据，首页能显示标签。
 
-**点赞：**
-```
-POST http://localhost:8080/api/articles/1/like
-Cookie: JSESSIONID=xxx
-```
+**验收**：`SELECT COUNT(*) FROM article_tag WHERE article_id = <新id>` 返回 2；首页该卡片显示两个标签。
 
-### 3. 事务验证
+### 任务 2（综合）：制造并修复一个事务 bug，约 1.5 小时
 
-在 `ArticleServiceImpl.publish` 中，插入 article 后手动抛异常，验证：
-- article 未插入（回滚）
-- article_tag 未插入（回滚）
+注释掉 `publish` 上的 `@Transactional`，在 `batchInsert` 前手动 `throw new RuntimeException()`，观察库里出现的「有文章无标签」脏数据；再恢复注解验证两张表都干净。
 
----
+**验收**：无注解时 `article` 多一行、`article_tag` 无对应行；有注解时两张表都无新增，日志里有 `Rollback` 或 `SqlSession was not registered for synchronization` 之外的正常回滚痕迹。
 
-## 十四、项目亮点
+### 任务 3（进阶）：点赞的并发与幂等，约 1 小时
 
-### 1. 架构规范
-- 分层清晰：Controller / Service / DAO / Entity / VO / DTO
-- 面向接口编程：Service 接口 + 实现
-- 配置分离：RootConfig（业务）+ WebConfig（Web）
-- 无 web.xml（Servlet 3.0+）
+用两个终端（或两个浏览器标签）同时点同一个赞按钮，观察 `likes` 与 `like_record` 是否一致；再写一个 for 循环连发 10 次请求。
 
-### 2. 技术亮点
-- **MyBatis 动态 SQL**：多条件搜索、标签筛选
-- **关联查询**：文章 + 作者 + 分类（association），文章 + 标签（collection）
-- **PageHelper 分页**：一行代码分页
-- **声明式事务**：`@Transactional` 保证标签关联的一致性
-- **统一返回**：`Result<T>` + `PageResult<T>`
-- **全局异常**：`@RestControllerAdvice`
-- **参数校验**：JSR-303 + `@Valid`
-- **拦截器**：登录校验，区分 AJAX 和页面请求
-- **防重复点赞**：唯一索引 + DuplicateKeyException
+**验收**：`SELECT COUNT(*) FROM like_record WHERE user_id=? AND article_id=?` 永远是 0 或 1，且 `article.likes` 等于全表 `like_record` 行数之和；日志中没有 `UnexpectedRollbackException`。
 
-### 3. 安全措施
-- PreparedStatement / `#{}` 防 SQL 注入
-- JSTL `escapeXml` 防 XSS
-- MD5 加盐存储密码
-- 拦截器防未登录访问
-- 权限校验（只能编辑/删除自己的文章）
+## 十三、打包部署与从零复现
 
-### 4. 用户体验
-- 文章列表卡片式布局
-- 标签云、分类导航
-- 点赞、评论实时交互
-- 分页导航
+### 1. 打包成 war 丢进 Tomcat
 
----
-
-## 十五、拓展方向
-
-### 1. 功能扩展
-- **Markdown 编辑**：集成 Editor.md，服务端用 CommonMark 转 HTML
-- **富文本编辑**：集成 WangEditor
-- **文件上传**：文章封面、用户头像
-- **全文搜索**：Elasticsearch 替代 MySQL FULLTEXT
-- **消息通知**：评论/点赞通知
-- **关注/粉丝**：多对多关系
-- **草稿箱**：status=0 的文章
-- **文章归档**：按年月归档
-- **数据统计**：访问量图表（ECharts）
-- **后台审核**：评论审核、文章审核
-
-### 2. 技术升级
-- **前后端分离**：Vue/React + axios 调用 RESTful API
-- **JWT 认证**：替代 Session，支持分布式
-- **Redis 缓存**：热点文章、分类、标签
-- **Elasticsearch**：全文搜索
-- **Spring Boot**：替代 SSM 配置，自动装配
-- **MyBatis-Plus**：简化 CRUD
-- **Docker**：容器化部署
-- **Nginx**：反向代理 + 静态资源
-
-### 3. 性能优化
-- **数据库索引优化**：EXPLAIN 分析慢查询
-- **分页优化**：大 OFFSET 用 `WHERE id > ?`
-- **缓存**：Redis 缓存热点数据
-- **异步**：评论通知用 MQ
-- **CDN**：静态资源加速
-
-### 4. 代码质量
-- **单元测试**：JUnit 5 + Mockito
-- **集成测试**：Spring Test
-- **代码规范**：阿里 P3C 插件
-- **日志**：Logback + 分级输出
-- **监控**：Actuator + Prometheus
-
----
-
-## 十六、两周课程总结
-
-### 1. 知识地图
-
-```
-第1周：Java Web 基础
-├── Day1  HTTP/RESTful/JSON
-├── Day2  Servlet 入门
-├── Day3  Servlet 进阶（转发/Session/Filter/Listener）
-├── Day4  JSP/EL/JSTL/MVC
-├── Day5  JDBC/连接池
-├── Day6  MySQL（SQL/索引/事务/设计）
-└── Day7  综合实战：用户管理系统（Servlet + JSP + JDBC）
-
-第2周：主流框架
-├── Day8  Maven 进阶 + 分层架构
-├── Day9  MyBatis 入门
-├── Day10 MyBatis 进阶（动态 SQL/关联/缓存/PageHelper）
-├── Day11 Spring 核心（IoC/DI/AOP）
-├── Day12 Spring MVC
-├── Day13 SSM 整合 + 声明式事务
-└── Day14 综合项目：博客系统（SSM 完整实战）
+```bash
+mvn clean package                 # target/blog-system.war
+# 复制到 %TOMCAT_HOME%/webapps/ 下，bootstrp/startup 启动
+# 访问 http://localhost:8080/blog-system/
 ```
 
-### 2. 核心能力
+- `finalName` 决定上下文路径：`<finalName>blog-system</finalName>` → `/blog-system/`。所以前端所有链接都要拼 `${pageContext.request.contextPath}`。
+- `jakarta.servlet-api` 必须 `provided`：否则你的 jar 和 Tomcat 自带的 Servlet API 打架，启动报 `ClassCastException` 或 `NoSuchMethodError: jakarta/servlet/...`。
+- 部署后 404 的排查顺序：`webapps/blog-system/WEB-INF/classes/` 有没有 `config/`、`entity/` 包 → `WEB-INF/views/` 有没有 JSP → `classes/db.properties` 是否打进去 → `WEB-INF/lib` 里有没有 `spring-webmvc`。
 
-学完两周，你具备：
-- ✅ 独立搭建 Java Web 项目
-- ✅ 掌握 Servlet/JSP 底层原理
-- ✅ 熟练使用 MySQL 设计与优化
-- ✅ 精通 MyBatis（动态 SQL、关联、分页）
-- ✅ 掌握 Spring IoC/DI/AOP
-- ✅ 掌握 Spring MVC（RESTful、参数绑定、拦截器）
-- ✅ 掌握 SSM 整合与声明式事务
-- ✅ 完成完整项目开发
+### 2. 从零复现清单（顺序别乱）
 
-### 3. 下一步学习方向
+| 步骤 | 做什么 | 通过标准 |
+|------|--------|----------|
+| 1 | 建库建表 + 初始化数据 | `SHOW TABLES` 出七张 |
+| 2 | pom 依赖 | `mvn dependency:tree` 里没有 `javax.*` |
+| 3 | `db.properties` | Navicat 能用同一份账号连上 |
+| 4 | `RootConfig` 三件套（数据源 / Mapper / 事务） | 启动无 `DataSource` 相关异常 |
+| 5 | `WebConfig` + `WebAppInitializer` | 访问 `/` 不 404（哪怕返回空白页） |
+| 6 | entity / dto / vo | 编译通过 |
+| 7 | Mapper 接口 + XML | 控制台能打印出 SQL 和参数 |
+| 8 | Service + 事务 | 手动抛异常能回滚 |
+| 9 | Controller | `curl` 能拿到 `Result` |
+| 10 | 拦截器 + 全局异常 + `Result` | 401/403/400 全是 JSON |
+| 11 | JSP 页面 | 中文不乱码、样式正常加载 |
+| 12 | 打 war 部署独立 Tomcat | 换个端口也能起来 |
 
-| 方向 | 技术 |
-|------|------|
-| 快速开发 | Spring Boot + MyBatis-Plus |
-| 微服务 | Spring Cloud + Nacos + Gateway |
-| 分布式 | Redis + MQ + 分库分表 |
-| 前端 | Vue3 + Element Plus + Vite |
-| 中间件 | Redis、RabbitMQ、Elasticsearch |
-| 运维 | Docker、K8s、Jenkins |
+前 5 步不通就别往下写业务代码——SSM 项目一半的调试时间浪费在「配置没通就写业务，报错分不清是配置还是代码」。
 
-### 4. 推荐资源
+## 十四、小结
 
-- **书籍**：《Spring 实战》《MyBatis 从入门到精通》《高性能 MySQL》
-- **文档**：Spring、MyBatis、MySQL 官方文档
-- **规范**：阿里巴巴 Java 开发手册
-- **实战**：慕课网、尚硅谷、黑马程序员视频
+### 一句话记住
 
----
+1. **关联保存靠事务**：先 insert 主表拿 id → 再批量 insert 关联表，两步必须同一事务。
+2. **防重靠唯一索引**：应用层的「先查后插」在并发下必然失效，`DuplicateKeyException` 是正常分支不是错误。
+3. **分页靠可数的 count**：`total` 不对就怀疑 PageHelper 改写，别怀疑前端。
+4. **权限在 Service 判**：所有入口共用一份校验，才不会有第二个入口漏掉。
+5. **失败分三道闸**：拦截器挡身份、全局异常接错误、`Result<T>` 统一成功。
 
-## 结语
+### 高频面试题
 
-两周课程从 HTTP 基础到 SSM 完整项目，覆盖了 Java Web 开发的核心知识。**Day14 博客系统**把所有知识点串联起来，是一个可运行、可演示、可扩展的完整项目。
+**问：为什么 `article_tag` 要建 `(article_id, tag_id)` 联合主键，还要单独建 `idx_tag_id`？**
+答：联合主键兼做唯一约束，从 `article_id` 出发的查询（某文章的标签）走最左前缀；反查「某标签下的文章」`WHERE tag_id=?` 用不上这个索引，会退化成全表扫描，所以必须为 `tag_id` 单独建索引。
 
-建议：
-1. **动手敲**：每行代码都自己写一遍
-2. **做笔记**：整理知识脑图
-3. **多调试**：遇到问题看日志、用 Postman 排查
-4. **持续迭代**：在博客系统上不断加功能
-5. **学框架**：接下来学习 Spring Boot，效率会大幅提升
+**问：点赞为什么用 `try/catch DuplicateKeyException` 而不是先查一次？**
+答：查和插之间存在时间窗，两个并发请求会同时查到「未点赞」然后都插入。唯一索引由数据库在写入时原子判定，是唯一可靠手段。catch 到异常说明已点过，正好当取消分支用，接口天然幂等。
 
-祝学习顺利！🎉
+**问：`@Transactional` 加在 `Controller` 上行不行？**
+答：技术上能生效（Controller 也是 Bean、也会被代理），但错误：事务边界应该包住一个完整的业务用例，Controller 里往往还有视图渲染、参数处理；更关键的是第二个 Controller 复用时得再写一遍。边界放 Service 公有方法，是所有入口共享的唯一位置。
+
+**问：评论树为什么不用递归查？**
+答：每层一条 SQL 就是 N+1，且 `parent_id` 一旦形成环就栈溢出。文章详情页评论量级小，一次查全量再按 `parent_id` 在内存挂树，一条 SQL、免疫环、免疫深度，最稳。
+
+**问：PageHelper 的 `total` 为什么会错？**
+答：它把原 SQL 改写成 `count` 语句时，遇到 `LEFT JOIN` / 子查询可能生成会放大行数的 SQL，于是 `total` 大于实际文章数。解法是把 count 写成独立的不连表 SQL。
+
+### 两周知识地图
+
+```text
+第 1 周：Java Web 基础（不借框架也能做出一个网站）
+├── Day 1  HTTP / RESTful / JSON        ← 地基：一个请求到底长什么样
+├── Day 2  Servlet 入门                 ← 容器怎么调到你的类
+├── Day 3  Servlet 进阶                 ← 转发/重定向、Session、Filter
+├── Day 4  JSP / EL / JSTL / MVC        ← 视图层与分层思想
+├── Day 5  JDBC / 连接池                ← 没有 ORM 时怎么操作数据库
+├── Day 6  MySQL（SQL/索引/事务/设计）   ← 数据库这一侧的硬功夫
+└── Day 7  综合实战：用户管理系统         ← 手写 Servlet + JSP + JDBC
+
+第 2 周：主流框架（把第 1 周的手工活交给框架）
+├── Day 8  Maven 进阶 + 分层架构         ← 工程化：依赖、目录、分层
+├── Day 9  MyBatis 入门                 ← SQL 从 Java 代码搬进 XML
+├── Day 10 MyBatis 进阶                 ← 动态 SQL、关联、缓存、分页
+├── Day 11 Spring 核心                  ← IoC/DI/AOP：对象与横切归容器管
+├── Day 12 Spring MVC                   ← 请求到方法参数，返回值到响应
+├── Day 13 SSM 整合 + 声明式事务         ← 三个框架接起来，事务归注解管
+└── Day 14 博客系统（本篇）              ← 全部串起来，暴露整合期的坑
+```
+
+一句话串起来：**第 1 周学「不借框架怎么实现」，第 2 周学「框架把这件手工活换成了什么」。** 框架的每一处抽象，都能在第 1 周找到它替代的那段手写代码——所以直接上手 Spring Boot 的人，遇到 404、乱码、事务不生效时才无从下手。
+
+### 明日衔接
+
+两周的路线到这儿收尾。接下来建议按这个顺序走，每一步都对应你已经写过的东西：
+
+| 下一步 | 和你已经会的对应 | 学它的理由 |
+|--------|------------------|------------|
+| Spring Boot | Day 11-13 的所有 `@Configuration` | 自动配置就是把这些配置类写进了 starter |
+| MyBatis-Plus | Day 9-10 的 CRUD 与分页 | 单表 CRUD 全部省掉，复杂 SQL 仍写 XML |
+| Redis | Day 13 的缓存章节 | 二级缓存换成集中式，解决多实例不一致 |
+| 前后端分离 | Day 12 的 `@RestController` + `Result<T>` | 前端换成 Vue，接口一行不用改 |
+| 微服务 | Day 14 的分层与事务 | 事务从「本地」变成「分布式」，问题换了名字 |
+
+本篇所有代码都在这个 blog-system 项目里：先跑通验收清单第 1-8 条，再挑一条「拓展方向」（Markdown 编辑、评论审核、全文搜索）把它做完——**加过一个功能，这个项目才算你的**。

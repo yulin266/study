@@ -1,1085 +1,616 @@
-# 第1周 
+# Day 6：数据库基础（MySQL）
 
-## 学习目标
-- 掌握 SQL 分类与核心语法
-- 熟练编写 DDL 建表语句与约束
-- 掌握多表查询（连接、子查询、聚合）
-- 理解索引原理与优化（最左前缀、索引失效）
-- 理解事务 ACID 与隔离级别
-- 掌握数据库设计规范（三大范式）
-- 完成博客系统的数据库设计
+> 主线：14 天的第 6 天，讲 Day5 那些 SQL 背后的存储与并发原理。上一篇 Day5 JDBC 基础，下一篇 Day7 综合实战：用户管理系统。
+> 本篇解决：能写对建表与查询、看得懂 `EXPLAIN`、解释清楚索引为什么失效、说清 RR 隔离级别与 MVCC/间隙锁的关系。
 
----
-
-## 一、SQL 概述
-
-### 1. SQL 是什么
-
-SQL（Structured Query Language，结构化查询语言）是用于操作关系型数据库的标准语言。几乎所有关系型数据库（MySQL、Oracle、PostgreSQL、SQL Server）都支持 SQL。
-
-### 2. SQL 分类
+## 一、SQL 分类与类型选型
 
 | 类别 | 全称 | 作用 | 核心语句 |
-|------|------|------|----------|
-| **DDL** | Data Definition Language | 定义数据库结构 | CREATE、ALTER、DROP、TRUNCATE |
-| **DML** | Data Manipulation Language | 操作数据 | INSERT、UPDATE、DELETE |
-| **DQL** | Data Query Language | 查询数据 | SELECT |
-| **DCL** | Data Control Language | 权限控制 | GRANT、REVOKE |
-| **TCL** | Transaction Control Language | 事务控制 | COMMIT、ROLLBACK、SAVEPOINT |
+|---|---|---|---|
+| DDL | Data Definition Language | 定义结构 | `CREATE` / `ALTER` / `DROP` / `TRUNCATE` |
+| DML | Data Manipulation Language | 改数据 | `INSERT` / `UPDATE` / `DELETE` |
+| DQL | Data Query Language | 查数据 | `SELECT` |
+| DCL | Data Control Language | 权限 | `GRANT` / `REVOKE` |
+| TCL | Transaction Control Language | 事务 | `COMMIT` / `ROLLBACK` / `SAVEPOINT` |
 
-### 3. MySQL 数据类型
+| 类型 | 长度 | 用在 | 坑 |
+|---|---|---|---|
+| `TINYINT` | 1 字节 | 状态、布尔 | `TINYINT(1)` 的 `(1)` 只是显示宽度，不限制范围 |
+| `INT` / `BIGINT` | 4 / 8 字节 | 常规数值 / 主键 ID | 主键用 `INT UNSIGNED` 十年也可能用尽，直接 `BIGINT` |
+| `DECIMAL(M,D)` | 变长 | **金额** | `FLOAT`/`DOUBLE` 是二进制浮点，`0.1+0.2 != 0.3` |
+| `VARCHAR(n)` | 变长 | 常用字符串 | `n` 是字符数不是字节数；`utf8mb4` 下索引长度按 4n 算 |
+| `CHAR(n)` | 定长 | 定长码（MD5、性别） | 不足补空格，读出可能带尾空格 |
+| `TEXT` / `LONGTEXT` | 64KB / 4GB | 长正文 | 不能有默认值；排序只能靠前缀 |
+| `DATETIME` / `TIMESTAMP` | 8 / 4 字节 | 时间 | `DATETIME` 与时区无关，`TIMESTAMP` 随会话时区变且只能到 2038 年——**默认选 `DATETIME`** |
 
-**数值类型：**
-| 类型 | 字节 | 范围 | 用途 |
-|------|------|------|------|
-| TINYINT | 1 | -128~127 | 状态、布尔 |
-| SMALLINT | 2 | -32768~32767 | 小整数 |
-| INT | 4 | ±21 亿 | 常用整数 |
-| BIGINT | 8 | 极大 | 主键 ID |
-| DECIMAL(M,D) | - | 精确小数 | 金额 |
-| FLOAT/DOUBLE | 4/8 | 浮点 | 科学计算 |
+> `utf8` 在 MySQL 里是 `utf8mb3`（最多 3 字节），存不了 emoji；`utf8mb4` 才是真 UTF-8。库、表、连接三处都要 `utf8mb4`。
 
-> 💡 **金额必须用 DECIMAL**，FLOAT/DOUBLE 有精度问题。
+## 二、DDL：库、表、约束
 
-**字符串类型：**
-| 类型 | 说明 |
-|------|------|
-| CHAR(n) | 定长，最多 255，适合固定长度（如性别、MD5） |
-| VARCHAR(n) | 变长，最多 65535，常用 |
-| TEXT | 长文本，最多 64KB |
-| MEDIUMTEXT | 16MB |
-| LONGTEXT | 4GB |
-| BLOB | 二进制大对象（图片、文件） |
-
-> 💡 VARCHAR 长度按需设置，过长浪费索引空间；超长文本用 TEXT。
-
-**日期时间类型：**
-| 类型 | 格式 | 范围 |
-|------|------|------|
-| DATE | YYYY-MM-DD | 1000-01-01 ~ 9999-12-31 |
-| TIME | HH:MM:SS | -838:59:59 ~ 838:59:59 |
-| DATETIME | YYYY-MM-DD HH:MM:SS | 1000 ~ 9999 |
-| TIMESTAMP | 时间戳 | 1970 ~ 2038 |
-| YEAR | YYYY | 1901 ~ 2155 |
-
-> 💡 DATETIME 与时区无关，TIMESTAMP 随时区变化。推荐 DATETIME。
-
----
-
-## 二、DDL 数据定义
-
-### 1. 数据库操作
+### 1. 库与表
 
 ```sql
--- 创建数据库
-CREATE DATABASE IF NOT EXISTS mydb
+CREATE DATABASE IF NOT EXISTS school
     DEFAULT CHARACTER SET utf8mb4
-    DEFAULT COLLATE utf8mb4_unicode_ci;
+    DEFAULT COLLATE utf8mb4_0900_ai_ci;   -- 8.0 默认排序规则；要与 5.7 的老库共存时用 utf8mb4_unicode_ci
+USE school;
 
--- 使用数据库
-USE mydb;
+CREATE TABLE clazz (
+    id      BIGINT PRIMARY KEY AUTO_INCREMENT,
+    name    VARCHAR(50) NOT NULL UNIQUE,
+    teacher VARCHAR(50)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='班级';
 
--- 查看所有数据库
-SHOW DATABASES;
-
--- 查看建库语句
-SHOW CREATE DATABASE mydb;
-
--- 删除数据库（危险！）
-DROP DATABASE IF EXISTS mydb;
-
--- 修改字符集
-ALTER DATABASE mydb CHARACTER SET utf8mb4;
-```
-
-> 💡 **utf8mb4 vs utf8**：MySQL 的 `utf8` 最多 3 字节，存不了 emoji；`utf8mb4` 是真正的 UTF-8（4 字节），**推荐使用**。
-
-### 2. 表操作
-
-```sql
--- 创建表
-CREATE TABLE IF NOT EXISTS user (
-    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键',
-    username VARCHAR(50) NOT NULL COMMENT '用户名',
-    age INT COMMENT '年龄',
-    email VARCHAR(100) COMMENT '邮箱',
-    status TINYINT DEFAULT 1 COMMENT '状态：1正常 0禁用',
-    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间'
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
-
--- 查看表结构
-DESC user;
-SHOW CREATE TABLE user;
-
--- 修改表
-ALTER TABLE user ADD COLUMN phone VARCHAR(20) AFTER email;
-ALTER TABLE user MODIFY COLUMN age TINYINT;
-ALTER TABLE user CHANGE COLUMN phone mobile VARCHAR(20);
-ALTER TABLE user DROP COLUMN mobile;
-ALTER TABLE user RENAME TO sys_user;
-
--- 删除表
-DROP TABLE IF EXISTS user;
-
--- 清空表（保留结构，不可回滚，自增重置）
-TRUNCATE TABLE user;
-```
-
-> ⚠️ **DROP vs TRUNCATE vs DELETE**：
-> | 操作 | 类型 | 可回滚 | 自增重置 | 速度 |
-> |------|------|--------|----------|------|
-> | DELETE | DML | ✅ | ❌ | 慢（逐行） |
-> | TRUNCATE | DDL | ❌ | ✅ | 快 |
-> | DROP | DDL | ❌ | - | 最快（删表） |
-
-### 3. 约束
-
-| 约束 | 关键字 | 作用 |
-|------|--------|------|
-| 主键 | PRIMARY KEY | 唯一标识，非空且唯一 |
-| 自增 | AUTO_INCREMENT | 主键自动递增 |
-| 非空 | NOT NULL | 不允许为 NULL |
-| 唯一 | UNIQUE | 值唯一，可为 NULL |
-| 默认 | DEFAULT | 默认值 |
-| 检查 | CHECK | 值满足条件（MySQL 8.0.16+ 生效） |
-| 外键 | FOREIGN KEY | 关联另一张表 |
-
-**完整示例：**
-```sql
-CREATE TABLE article (
-    id BIGINT PRIMARY KEY AUTO_INCREMENT,
-    title VARCHAR(200) NOT NULL,
-    content TEXT NOT NULL,
-    user_id BIGINT NOT NULL,
-    category_id BIGINT,
-    views INT DEFAULT 0 CHECK (views >= 0),
-    status TINYINT DEFAULT 1,
+CREATE TABLE student (
+    id          BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键',
+    name        VARCHAR(50) NOT NULL,
+    age         INT CHECK (age BETWEEN 1 AND 150),   -- 8.0.16 起 CHECK 才真正生效
+    gender      TINYINT DEFAULT 1 COMMENT '1男 2女',
+    clazz_id    BIGINT,
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
-    -- 外键约束
-    CONSTRAINT fk_article_user FOREIGN KEY (user_id) REFERENCES user(id),
-    CONSTRAINT fk_article_category FOREIGN KEY (category_id) REFERENCES category(id),
-    -- 唯一约束
-    CONSTRAINT uk_title UNIQUE (title)
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_name_age (name, age),
+    CONSTRAINT fk_student_clazz FOREIGN KEY (clazz_id) REFERENCES clazz(id)
+        ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学生';
+
+DESC student;            -- 看列
+SHOW CREATE TABLE student;  -- 看完整 DDL（含索引与外键名，排错最有用）
+SHOW INDEX FROM student;    -- 看索引与区分度
+```
+
+```sql
+-- 改表：ADD / MODIFY / CHANGE / DROP / RENAME 五个动作够用
+ALTER TABLE student ADD COLUMN phone VARCHAR(20) AFTER name;
+ALTER TABLE student MODIFY COLUMN age TINYINT;              -- 改类型/约束
+ALTER TABLE student CHANGE COLUMN phone mobile VARCHAR(20); -- 连列名一起改
+ALTER TABLE student DROP COLUMN mobile;
+ALTER TABLE student RENAME TO stu;
+```
+
+| 操作 | 类型 | 可回滚 | 自增重置 | 说明 |
+|---|---|---|---|---|
+| `DELETE` | DML | 可（在事务里） | 否 | 逐行删、写 undo/redo，慢；能带 `WHERE` |
+| `TRUNCATE` | DDL | 否（隐式提交） | 是 | 重建表，极快；不能带 `WHERE` |
+| `DROP` | DDL | 否 | — | 连表结构和索引一起没了 |
+
+### 2. 约束
+
+| 约束 | 关键字 | 要点 |
+|---|---|---|
+| 主键 | `PRIMARY KEY` | 唯一 + 非空，InnoDB 用它建聚簇索引 |
+| 自增 | `AUTO_INCREMENT` | 必须配合索引；删除行不会回退计数器 |
+| 非空 | `NOT NULL` | 尽量都加上：`NULL` 让索引统计与 `NOT IN` 语义都变复杂 |
+| 唯一 | `UNIQUE` | 允许多个 `NULL`（`NULL != NULL`），是并发下防重复的最后一道闸 |
+| 默认 | `DEFAULT` | `TEXT`/`BLOB` 不能有默认值（8.0.13+ 可用表达式默认值） |
+| 检查 | `CHECK` | 8.0.16 起才真正校验 |
+| 外键 | `FOREIGN KEY` | 保证引用完整性，但**互联网项目普遍禁用**：写入要加锁检查、妨碍分库分表，一致性交给应用层 + 定期对账 |
+
+### 3. 三大范式（够用版）
+
+- **1NF 原子性**：字段不可再分。反例：一个 `tags` 字段存 `"Java,MySQL,Vue"`——真要按标签查询时就废了，该拆中间表。
+- **2NF 消除部分依赖**：联合主键的表里，非主键列不能只依赖主键的一部分。反例：`order_item(order_id, product_id, product_name, qty)`，`product_name` 只依赖 `product_id`。
+- **3NF 消除传递依赖**：非主键列不能依赖另一个非主键列。反例：`employee(id, dept_id, dept_name)`，`dept_name` 传递依赖 `dept_id`。
+- **反范式**：为了少一次 JOIN，可以适度冗余（文章表冗余 `author_name`、`comment_count`）。代价是写要同步多处，得接受"最终一致"。阿里规范的说法是"适度冗余，以空间换时间"。
+
+**表关系**：一对一（主键相同或外键加 `UNIQUE`）、一对多（多的一方存外键）、多对多（中间表，联合主键 `(a_id, b_id)`）。
+
+### 4. 视图、权限与备份
+
+```sql
+-- 视图：把常用联表查询固化成"虚拟表"，只读场景省事（它不存数据，也不会让查询变快）
+CREATE OR REPLACE VIEW v_article_list AS
+SELECT a.id, a.title, a.create_time, u.nickname AS author, c.name AS category
+FROM article a
+LEFT JOIN `user` u   ON a.user_id = u.id
+LEFT JOIN category c ON a.category_id = c.id
+WHERE a.status = 1;
+
+SELECT * FROM v_article_list ORDER BY create_time DESC LIMIT 10;
+
+-- 权限：业务账号只给它需要的库和动作，别用 root 连业务
+CREATE USER 'blog_app'@'10.0.0.%' IDENTIFIED BY 'Str0ng#Pwd';
+GRANT SELECT, INSERT, UPDATE, DELETE ON blog.* TO 'blog_app'@'10.0.0.%';
+SHOW GRANTS FOR 'blog_app'@'10.0.0.%';   -- 只有直接改 mysql 系统表时才需要 FLUSH PRIVILEGES
+```
+
+```bash
+# 备份 / 恢复：出事故时这是唯一的救命手段
+mysqldump -uroot -p --single-transaction --routines --triggers blog > blog_20240101.sql
+mysql -uroot -p blog < blog_20240101.sql
+```
+
+> `--single-transaction` 让 InnoDB 在一致性快照里导出，不锁表（前提是全 InnoDB 表）。备份要定期**真机恢复演练**——没恢复过的备份等于没有备份。
+
+## 三、DML：写数据的安全姿势
+
+```sql
+-- 批量插入：一条语句一行往返，比循环单条快一个量级
+INSERT INTO student (name, age, gender, clazz_id) VALUES
+    ('张三', 18, 1, 1),
+    ('李四', 19, 1, 1),
+    ('王五', 20, 2, 2);
+
+-- 幂等写入：主键/唯一键冲突时改走更新（做「有则更新、无则插入」）
+INSERT INTO student (id, name, age) VALUES (1, '张三', 26)
+    ON DUPLICATE KEY UPDATE age = VALUES(age);   -- 8.0.20+ 推荐别名写法：AS new ... UPDATE age = new.age
+
+-- 冲突就跳过（注意：会吞掉其他错误，比如非空约束）
+INSERT IGNORE INTO student (name, age) VALUES ('张三', 25);
+
+-- 更新：一定要带 WHERE，并且先用 SELECT 验证同一个条件
+UPDATE student SET age = age + 1 WHERE clazz_id = 2;
+```
+
+> 安全习惯：`UPDATE/DELETE` 前把 `WHERE` 单独 `SELECT COUNT(*)` 一遍；生产库开 `SET sql_safe_updates = 1`（无 `WHERE` 或没走索引的更新直接报错）；改完再 `COMMIT`。
+
+## 四、DQL：查询骨架
+
+```sql
+SELECT DISTINCT clazz_id, COUNT(*) AS cnt
+FROM student
+WHERE age BETWEEN 18 AND 60 AND name LIKE '张%'
+GROUP BY clazz_id
+HAVING cnt > 5
+ORDER BY cnt DESC
+LIMIT 10 OFFSET 0;
+```
+
+**执行顺序**（写的时候按上面，跑的时候是）：`FROM → ON → JOIN → WHERE → GROUP BY → HAVING → SELECT → DISTINCT → ORDER BY → LIMIT`。这就是"`WHERE` 里不能用 `SELECT` 的别名、`HAVING` 里可以"的原因。
+
+| 写法 | 说明 |
+|---|---|
+| `LIMIT 10 OFFSET 20` | 跳过 20 取 10（第 3 页 / 每页 10）；`LIMIT 20, 10` 等价 |
+| `WHERE email IS NULL` | `NULL` 只能用 `IS NULL`，`= NULL` 永远不成立 |
+| `WHERE status NOT IN (0, -1)` | 子查询里若有 `NULL`，整个 `NOT IN` 恒为 `NULL`（结果为空），这是经典坑 |
+| `GROUP BY` | `SELECT` 的列必须是分组列或聚合函数，否则报 `ONLY_FULL_GROUP_BY`（5.7+ 默认开启） |
+| `COUNT(*)` / `COUNT(1)` | 走最小的二级索引计数，InnoDB 有优化；`COUNT(列)` 跳过 `NULL` |
+
+**连接**：`INNER JOIN` 取交集；`LEFT JOIN` 左表全留、右表补 `NULL`（"查没有文章的用户"就靠 `WHERE a.id IS NULL`）；`RIGHT JOIN` 反过来，实际少用（改写 `LEFT JOIN` 更易读）；MySQL 没有 `FULL JOIN`，用 `LEFT UNION RIGHT` 模拟。自连接用于树形结构（员工-上级、评论-父评论）。
+
+**子查询与 `EXISTS`**：`EXISTS` 只关心"有没有行"，一旦命中即返回，大表关联时通常优于 `IN (子查询)`；`IN` 在子查询结果小的时候更直观。`UNION` 去重（要排序，慢），`UNION ALL` 不去重（快，能明确知道无重复就别用 `UNION`）。
+
+### 1. 常用函数
+
+| 类别 | 常用函数 |
+|---|---|
+| 字符串 | `CONCAT` / `CONCAT_WS`、`SUBSTRING(s,pos,len)`、`REPLACE`、`TRIM`、`UPPER`/`LOWER`、`LENGTH`(字节) vs `CHAR_LENGTH`(字符) |
+| 数值 | `ROUND(x,d)`、`CEIL`/`FLOOR`、`ABS`、`MOD`、`TRUNCATE` |
+| 日期 | `NOW()`、`CURDATE()`、`DATE_FORMAT(d,'%Y-%m-%d')`、`STR_TO_DATE`、`DATEDIFF`、`DATE_ADD(d, INTERVAL 7 DAY)` |
+| 条件 | `IF(cond,a,b)`、`IFNULL(x,0)`、`NULLIF(a,b)`、`CASE WHEN … THEN … ELSE … END` |
+| 聚合 | `COUNT` / `SUM` / `AVG` / `MAX` / `MIN`、`GROUP_CONCAT(col SEPARATOR ',')` |
+
+```sql
+-- 按天统计发文量：DATE_FORMAT 会让 create_time 索引失效，只适合报表，别放进列表页
+SELECT DATE_FORMAT(create_time, '%Y-%m-%d') AS d, COUNT(*) AS cnt
+FROM article
+WHERE create_time >= '2024-01-01'      -- 范围条件本身仍能走索引
+GROUP BY d ORDER BY d;
+
+-- CASE WHEN 做行转列统计，一次查询顶三次
+SELECT SUM(CASE WHEN status = 1 THEN 1 ELSE 0 END) AS published,
+       SUM(CASE WHEN status = 0 THEN 1 ELSE 0 END) AS draft
+FROM article;
+```
+
+### 2. 排序、分组与 `NULL` 的细节
+
+- `NULL` 在 MySQL 里被视为**最小值**：`ORDER BY col ASC` 时全排在最前，`DESC` 时排最后。想固定让 `NULL` 靠后：`ORDER BY col IS NULL, col`。
+- 中文默认按字符集编码排，要拼音序得 `ORDER BY CONVERT(name USING gbk)`，或给列指定 `utf8mb4_zh_0900_as_cs` 排序规则。
+- 自定义顺序：`ORDER BY FIELD(status, 1, 0, 2)`——多用于"发布→草稿→已删"这种业务优先级。
+- `ONLY_FULL_GROUP_BY` 下 `SELECT` 的非聚合列必须函数依赖于分组列；`GROUP BY a.id`（主键）时其余列都函数依赖它，所以合法。
+- `GROUP BY clazz_id WITH ROLLUP` 会多出一行合计（`clazz_id` 为 `NULL`），生成报表很方便。
+
+### 3. 窗口函数与 CTE（MySQL 8.0）
+
+```sql
+-- 每个作者按浏览量排名，取前三：经典 Top-N，别再用自连接硬写
+WITH ranked AS (
+    SELECT id, title, user_id, views,
+           ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY views DESC) AS rn,
+           RANK()       OVER (PARTITION BY user_id ORDER BY views DESC) AS rk,
+           SUM(views)   OVER (PARTITION BY user_id)                    AS author_total
+    FROM article
+    WHERE status = 1
+)
+SELECT id, title, user_id, views, rn FROM ranked WHERE rn <= 3;
+```
+
+- `ROW_NUMBER()` 并列也给不同序号（1,2,3）；`RANK()` 并列同名次并跳号（1,1,3）；`DENSE_RANK()` 并列不跳号（1,1,2）。
+- 窗口函数在 `WHERE` 之后、`ORDER BY` 之前执行，所以**不能直接 `WHERE rn <= 3`**，必须套 CTE 或派生表。
+- 递归 CTE 查树形结构（评论楼中楼、分类树）：
+
+```sql
+WITH RECURSIVE tree AS (
+    SELECT id, parent_id, content, 1 AS lvl FROM comment WHERE id = 1
+    UNION ALL
+    SELECT c.id, c.parent_id, c.content, t.lvl + 1
+    FROM comment c JOIN tree t ON c.parent_id = t.id
+)
+SELECT * FROM tree ORDER BY lvl, id;
+```
+
+## 五、InnoDB 索引
+
+### 1. B+ 树：为什么是它
+
+> **💡 深挖：一个节点 16KB、三层能装多少行，为什么范围查询友好，为什么不用 B 树或哈希**
+> InnoDB 以**页**为单位读写磁盘，一页 16KB，B+ 树的一个节点就是一页。
+> **三层能装多少行**（估算）：非叶子节点每条记录 = 主键 `BIGINT` 8B + 页号 6B ≈ 14B，一页约放 `16384/14 ≈ 1170` 个指针，扇出 1170；叶子节点存整行，假设一行 1KB，一页约 16 行。于是 `1170 × 1170 × 16 ≈ 2190 万行`。也就是说**两千万行以内的表，B+ 树只有三层，查任意一行最多 3 次页访问**；而根节点几乎常驻 Buffer Pool，实际通常只有 1~2 次磁盘 IO。行越小，能存的越多——这也是"别用 `SELECT *` 把大字段塞进主表"的另一半理由。
+> **为什么范围查询友好**：B+ 树所有数据都在叶子层，叶子之间是**双向链表**且按键有序。`WHERE id BETWEEN 100 AND 200` 只需从根二分定位到 100 所在的叶子，然后沿链表顺序扫到 200 即可，不回头、不跨层。
+> **为什么不用 B 树**：B 树的非叶子节点也存数据行，一页能塞的键就少（扇出小），同样的数据量树更高、IO 更多；而且范围查询要在各层之间中序回溯，跳来跳去。
+> **为什么不用哈希**：哈希索引只支持等值，`>`、`BETWEEN`、`ORDER BY`、最左前缀统统不支持。InnoDB 确实有自适应哈希索引（AHI），但它是引擎自己观察热查询后偷偷加的补充，不是你能定义的结构。
+
+### 2. 聚簇索引、二级索引、回表
+
+> **💡 深挖：聚簇索引存整行，二级索引只存主键——回表与覆盖索引**
+> InnoDB 的表就是一棵以主键为键的 B+ 树，叫**聚簇索引**（clustered index），叶子节点直接放整行数据。所以：没有主键时 InnoDB 会选一个唯一非空索引顶上，都没有就生成 6 字节的隐藏 `row_id`——**建表时显式给主键，别让它替你选**。
+> **二级索引**（普通索引/唯一索引）是另一棵 B+ 树，叶子只存 `索引列 + 主键值`。查 `SELECT * FROM student WHERE name = '张三'`：先在 `idx_name` 上找到主键，再拿主键回聚簇索引取整行——这一步叫**回表**，等于两次 B+ 树查找，这也是"二级索引扫描 1 万行可能比全表扫 10 万行还慢"的原因（优化器会算这笔账，回表比例太高时它宁愿 `type=ALL`）。
+> **覆盖索引**：如果 `SELECT` 要的列全在索引里，就不用回表。`EXPLAIN` 的 `Extra` 显示 `Using index` 即命中覆盖索引。
+> ```sql
+> -- 索引 (name, age)
+> EXPLAIN SELECT name, age FROM student WHERE name = '张三';  -- Extra: Using index      → 覆盖，一次查找
+> EXPLAIN SELECT *         FROM student WHERE name = '张三';  -- Extra: NULL（或 Using where）→ 回表
+> ```
+> 注意区分 `Using index`（覆盖索引）与 `Using index condition`（索引下推 ICP：在存储引擎层用索引列先过滤，减少回表次数）——后者仍然要回表。
+
+### 3. 索引类型与 DDL
+
+```sql
+CREATE INDEX idx_name_age ON student(name, age);      -- 联合索引
+CREATE UNIQUE INDEX uk_email ON student(email);
+ALTER TABLE student ADD INDEX idx_clazz (clazz_id);   -- 外键列一定要自己建索引
+DROP INDEX idx_clazz ON student;
+```
+
+主键索引、唯一索引、普通索引、联合索引、全文索引（`FULLTEXT`，中文需 `WITH PARSER ngram`）、前缀索引（`INDEX (name(10))`，长字符串省空间，但失去覆盖能力）。
+
+### 4. 最左前缀
+
+> **💡 深挖：`(a, b, c)` 上 `WHERE b = 1` 为什么废，`WHERE a = 1 AND c = 3` 用到了几列**
+> 联合索引的排序规则是**先按 a、a 相同再按 b、b 相同再按 c**（字典序）。所以：
+> - `a` 全局有序 → 能二分定位；
+> - `b` **只在同一个 a 内部有序**，跨 a 就乱了 → `WHERE b = 1` 找不到入口，只能全索引扫或全表扫（`type=index` 或 `ALL`）；
+> - `WHERE a = 1 AND c = 3` → `a` 能定位到一段连续区间，但这段里 `b` 无序、`c` 更无序，所以 `c` **不能用于定位**，`key_len` 只算 `a`。不过 `c` 仍可以在索引上做过滤（`Extra: Using index condition`），少回表几次。
+> - `WHERE a = 1 AND b > 2 AND c = 3` → `a`、`b` 参与定位（`b` 是范围，`key_len` 含 `b`），**范围之后的 `c` 失去定位能力**——因为 `b > 2` 的区间里 `c` 不有序。
+> - `WHERE a = 1 AND b = 2 AND c > 3` → 三列都参与，这才是完全利用。
+> 排序同理：`ORDER BY a, b` 能直接用索引顺序（无 `filesort`）；`ORDER BY b`、`WHERE a = 1 ORDER BY c` 都必然 `Using filesort`。
+> 一句话总结：**索引的最左前缀一旦断了（缺列、或前面用了范围），后面的列就只能过滤、不能定位。**
+
+### 5. 索引失效清单（MySQL 8 实情）
+
+| 场景 | 例子 | 真实行为 |
+|---|---|---|
+| 索引列上做函数/运算 | `WHERE DATE(create_time) = '2024-01-01'`、`WHERE age + 1 = 20` | 失效。8.0.13+ 可建函数索引救：`ADD INDEX idx_d ((DATE(create_time)))` |
+| `varchar` 列与数字比较 | `WHERE phone = 13800138000`（`phone` 是 `VARCHAR`） | 失效——列被逐行转成 `double` 再比。**反过来 `INT` 列 `= '123'` 仍走索引**（常量被转成数字），方向很关键 |
+| 前导通配 | `WHERE name LIKE '%张'`、`'%张%'` | 无法定位起点，失效；若查询列全在索引里会退化成 `type=index`（全索引扫，比 `ALL` 略好） |
+| `OR` 混用 | `WHERE a = 1 OR b = 2`，`b` 无索引 | 整体不走索引；两列都有索引时 MySQL 8 可能用 `index_merge`（`Extra: Using union`） |
+| `!=` / `<>` | `WHERE status != 1` | **不必然失效**：命中行占比很低时仍走 `range`；只有选择性差（如 99% 行都满足）时才退化为全扫。别死记"`!=` 一定失效" |
+| `IS NULL` | `WHERE email IS NULL` | 能走索引（`NULL` 在 B+ 树里也有序，排在最左）；用不用由优化器按成本定 |
+| `IS NOT NULL` / `NOT IN` | `WHERE email IS NOT NULL` | 常退化为全扫；`NOT IN` 子查询含 `NULL` 时结果直接为空（语义坑，不是性能坑） |
+| 联合索引顺序错位 | `WHERE a = 1 ORDER BY c` | 索引能定位但排序用不上 → `Using filesort` |
+| JOIN 两侧字符集/排序规则不一致 | `utf8mb4` 表 JOIN `utf8mb3` 表 | 被驱动表索引失效，隐式转换 |
+| 隐式排序规则/隐式类型 | `WHERE name = 123`（`name` 是 `VARCHAR`） | 同第 2 条，列侧转换 |
+
+### 6. `EXPLAIN` 阅读
+
+> **💡 深挖：`type` 从好到坏的完整顺序，与 `Using filesort` / `Using temporary` 意味着什么**
+> 完整序（好 → 坏）：`system > const > eq_ref > ref > fulltext > ref_or_null > index_merge > unique_subquery > index_subquery > range > index > ALL`。
+> - `const`：主键/唯一索引与常量等值，最多一行，优化器在优化阶段就能读出数据；
+> - `eq_ref`：JOIN 时被驱动表按主键/唯一索引等值匹配，每行只匹配一行；
+> - `ref`：普通索引等值匹配，可能多行——这是**绝大多数正常业务查询的目标**；
+> - `range`：索引范围扫描（`>`、`<`、`BETWEEN`、`IN`、`LIKE 'x%'`）；
+> - `index`：扫整棵索引树（全索引扫描），比 `ALL` 好一点只因为索引比表小；
+> - `ALL`：全表扫描，**千万级表上基本等于事故**。
+> `Extra` 里三个高频信号：
+> - `Using filesort`：无法利用索引顺序完成 `ORDER BY`，要把结果集拿出来再排（内存 `sort_buffer`，放不下就落磁盘）。不是"用了文件"，而是"额外排了一次序"。加与 `ORDER BY` 前缀一致的联合索引可消掉。
+> - `Using temporary`：需要临时表，典型于 `GROUP BY` 无索引列、`DISTINCT`、`UNION`。临时表超 `tmp_table_size` 会落磁盘，性能断崖。
+> - `Using join buffer (hash join)`：被驱动表关联列没索引，MySQL 8 用哈希连接兜底——能跑，但说明缺索引。
+> 看 `EXPLAIN` 的顺序：先看 `type` 有没有 `ALL`，再看 `key` 是不是你想要的那个，再看 `rows` 的量级，最后看 `Extra` 有没有 `filesort` / `temporary`。
+
+**索引设计原则**：`WHERE`/`ORDER BY`/`GROUP BY` 用到的列才建；区分度高的列优先（`SELECT COUNT(DISTINCT col)/COUNT(*)` 越接近 1 越好，性别这种 0.5 的别单独建）；联合索引把等值列放前面、范围列放后面；单表索引别超过 5~6 个（每个索引都拖慢写入）；频繁更新的列慎建；小表不需要索引。
+
+### 7. 索引统计与优化器
+
+```sql
+SHOW INDEX FROM article;          -- Cardinality 是区分度估算，越小说明这个索引越不"值钱"
+ANALYZE TABLE article;            -- 重新采样统计信息：大批量增删后优化器可能选错索引
+EXPLAIN FORMAT=JSON SELECT ...;   -- 看成本估算与候选索引
+EXPLAIN ANALYZE SELECT ...;       -- 8.0.18+：真跑一遍，给每步实际耗时与行数
+```
+
+- `Cardinality` 很低（如 `status` 只有 3 个取值）的列单独建索引意义不大；联合索引把高区分度列放前面。
+- 优化器选错索引时先 `ANALYZE TABLE` 修统计信息；实在不行才临时 `FORCE INDEX (idx_x)`——**写死在 SQL 里等于把优化器的活抢过来，数据量一变往往更糟**。
+- `EXPLAIN ANALYZE` 里 `actual ... rows=N` 与 `rows=估算` 差一个量级，说明统计信息不准，或者列之间相关性太强（如 `city` 与 `province`），这时可考虑 `HISTOGRAM` 统计。
+
+## 六、事务、MVCC 与锁
+
+### 1. ACID
+
+| 特性 | 含义 | 靠什么实现 |
+|---|---|---|
+| 原子性 A | 要么全成功要么全失败 | undo log（回滚日志） |
+| 一致性 C | 约束与业务规则不被破坏 | 由 A、I、D 共同保证 |
+| 隔离性 I | 并发事务互不干扰 | 锁 + MVCC |
+| 持久性 D | 提交后断电也在 | redo log（WAL，先写日志再刷脏页） |
+
+```sql
+START TRANSACTION;                -- 或 BEGIN
+UPDATE account SET balance = balance - 100 WHERE id = 1;
+SAVEPOINT sp1;
+UPDATE account SET balance = balance + 100 WHERE id = 2;
+ROLLBACK TO sp1;                  -- 回到保存点，第一条更新仍在事务里
+COMMIT;                           -- 或 ROLLBACK
+SELECT @@transaction_isolation;   -- 5.7.20+ 用这个变量名，老版本是 @@tx_isolation
+```
+
+### 2. 并发问题与隔离级别
+
+| 问题 | 现象 |
+|---|---|
+| 脏读 | 读到了别的事务**未提交**的数据 |
+| 不可重复读 | 同一事务内两次读同一行，值不一样（别人 `UPDATE` 并提交了） |
+| 幻读 | 同一事务内两次**范围**查询，行数不一样（别人 `INSERT` 并提交了） |
+
+| 隔离级别 | 脏读 | 不可重复读 | 幻读 |
+|---|---|---|---|
+| `READ UNCOMMITTED` | 会 | 会 | 会 |
+| `READ COMMITTED` | 不会 | 会 | 会 |
+| `REPEATABLE READ`（MySQL 默认） | 不会 | 不会 | 快照读不会，当前读靠间隙锁 |
+| `SERIALIZABLE` | 不会 | 不会 | 不会（全加锁，并发最差） |
+
+### 3. MVCC
+
+> **💡 深挖：undo log 版本链 + ReadView，RR 与 RC 的差别只在 ReadView 何时创建**
+> 每行记录有两个隐藏列：`DB_TRX_ID`（6 字节，最后修改它的事务 id）、`DB_ROLL_PTR`（7 字节，指向 undo log 里的上一个版本）。一次 `UPDATE` 会把旧值写进 undo log，`DB_ROLL_PTR` 串成一条**版本链**，链头是最新版本。
+> **ReadView** 是快照读时的"可见性判据"，四个字段：`m_ids`（创建时仍活跃的读写事务 id 列表）、`min_trx_id`（`m_ids` 最小值）、`max_trx_id`（下一个待分配的事务 id）、`creator_trx_id`（创建者自己）。
+> 拿到一行的 `DB_TRX_ID` 后按四条规则判断：① 等于 `creator_trx_id` → 可见（自己的修改）；② 小于 `min_trx_id` → 可见（早于我且已提交）；③ 大于等于 `max_trx_id` → 不可见（在我之后才开的事务）；④ 落在 `[min_trx_id, max_trx_id)` 之间，看是否在 `m_ids` 里：在 → 不可见（还活跃），不在 → 可见（已提交）。不可见就顺着 `DB_ROLL_PTR` 找下一个版本，直到找到可见版本或链到头。
+> **RR 与 RC 的唯一区别是 ReadView 的创建时机**：RC 每次 `SELECT` 都重新生成一个 ReadView，所以能看到别人新提交的数据（不可重复读）；RR 只在事务内**第一次**快照读时生成，之后一直复用，所以同一事务里反复读到的都是同一个快照——这才是"RR 能防不可重复读和幻读"的机制。
+> 但快照读的"不幻读"和当前读的"不幻读"是两码事：`SELECT ... FOR UPDATE`、`UPDATE`、`DELETE` 是**当前读**，看到的是最新数据，靠**间隙锁**挡住插入。混用时会看到"幽灵"：先 `SELECT` 说没有，`UPDATE` 却影响了 1 行，再 `SELECT` 又有了——因为第二次是当前读/或读到了自己刚改的行。
+
+### 4. 锁：记录锁、间隙锁、临键锁
+
+> **💡 深挖：RR 下 next-key lock 到底锁了哪些区间，以及死锁为什么常见**
+> InnoDB 的行级锁有三种形态：**记录锁**（Record Lock，锁一条索引记录）、**间隙锁**（Gap Lock，锁两个索引值之间的开区间，只挡插入）、**临键锁**（Next-Key Lock = 记录锁 + 前面的间隙，左开右闭）。RR 下默认加的就是临键锁。
+> 加锁范围取决于**扫描到的索引记录**，不是"符合 `WHERE` 的行数"：
+> - 唯一索引/主键**等值且记录存在** → 临键锁退化为记录锁，只锁那一行；
+> - 唯一索引等值但**记录不存在** → 加间隙锁，锁住它该在的那个空隙；
+> - 范围条件（`BETWEEN`、`>`、`<`）→ 一直锁到**第一个不满足条件的记录**为止，可能一路锁到 `supremum`（表尾的伪记录）。
+> 例：`id` 有 5、10、15，执行 `SELECT * FROM t WHERE id BETWEEN 8 AND 12 FOR UPDATE`，锁定区间是 `(5,10]` 与 `(10,15)`——注意 7、8、9、11、12 这些不存在的值都被挡住了，此时别的会话 `INSERT id=7` 会阻塞。
+> **为什么死锁多**：两个事务以不同顺序拿临键锁（`A` 先锁 1 再锁 2，`B` 先锁 2 再锁 1），或各持一个间隙锁再互相插对方的空隙，就成环。InnoDB 有 `innodb_deadlock_detect`（默认开）主动检测，回滚代价小的一方并报 `Deadlock found when trying to get lock; try restarting transaction`——**这个错要重试，不是修代码**。查现场用 `SHOW ENGINE INNODB STATUS`，看 `LATEST DETECTED DEADLOCK` 段。
+> 缓解手段：固定加锁顺序、事务尽量短、别在事务里做 RPC、必要时用 `READ COMMITTED`（RC 下间隙锁基本关闭，只剩记录锁，并发更好但要自己处理幻读）。
+
+## 七、博客库设计与核心查询
+
+```sql
+CREATE DATABASE IF NOT EXISTS blog DEFAULT CHARACTER SET utf8mb4;
+USE blog;
+
+CREATE TABLE `user` (
+    id          BIGINT PRIMARY KEY AUTO_INCREMENT,
+    username    VARCHAR(50)  NOT NULL,
+    password    VARCHAR(100) NOT NULL COMMENT '存 BCrypt 或加盐 SHA-256，别存明文',
+    nickname    VARCHAR(50),
+    email       VARCHAR(100),
+    status      TINYINT DEFAULT 1 COMMENT '1正常 0禁用',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_username (username),
+    UNIQUE KEY uk_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE category (
+    id   BIGINT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(50) NOT NULL,
+    sort INT DEFAULT 0,
+    UNIQUE KEY uk_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE tag (
+    id   BIGINT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(50) NOT NULL,
+    UNIQUE KEY uk_name (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE article (
+    id          BIGINT PRIMARY KEY AUTO_INCREMENT,
+    title       VARCHAR(200) NOT NULL,
+    content     LONGTEXT NOT NULL,
+    summary     VARCHAR(500),
+    user_id     BIGINT NOT NULL,
+    category_id BIGINT,
+    views       INT DEFAULT 0,
+    likes       INT DEFAULT 0,
+    status      TINYINT DEFAULT 1 COMMENT '1发布 0草稿 2删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_user_id (user_id),
+    KEY idx_category_id (category_id),
+    KEY idx_status_create (status, create_time),   -- 列表页 where status=? order by create_time desc
+    FULLTEXT KEY ft_title_content (title, content) WITH PARSER ngram
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE article_tag (
+    article_id BIGINT NOT NULL,
+    tag_id     BIGINT NOT NULL,
+    PRIMARY KEY (article_id, tag_id),
+    KEY idx_tag_id (tag_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE comment (
+    id         BIGINT PRIMARY KEY AUTO_INCREMENT,
+    article_id BIGINT NOT NULL,
+    user_id    BIGINT NOT NULL,
+    parent_id  BIGINT DEFAULT NULL COMMENT 'NULL 为顶层评论',
+    content    VARCHAR(1000) NOT NULL,
+    status     TINYINT DEFAULT 1,
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_article_status (article_id, status),
+    KEY idx_parent_id (parent_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE like_record (
+    id         BIGINT PRIMARY KEY AUTO_INCREMENT,
+    user_id    BIGINT NOT NULL,
+    article_id BIGINT NOT NULL,
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_user_article (user_id, article_id),  -- 靠唯一索引防重复点赞
+    KEY idx_article_id (article_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-**外键的级联操作：**
-```sql
-FOREIGN KEY (user_id) REFERENCES user(id)
-    ON DELETE CASCADE      -- 主表删除，子表也删
-    ON UPDATE CASCADE      -- 主表更新，子表跟随
-```
-
-> 💡 **互联网公司常禁用外键**：外键影响性能、不利分库分表，通常在应用层保证一致性。
-
-### 4. 三大范式
-
-**第一范式（1NF）：字段原子性**
-- 每个字段不可再分
-- ❌ 反例：`address = "北京市朝阳区xxx"` 拆成省市区？不一定，看需求
-
-**第二范式（2NF）：消除部分依赖**
-- 在 1NF 基础上，非主键字段完全依赖主键
-- ❌ 反例：订单明细表 `(订单ID, 商品ID, 商品名, 数量)`，商品名只依赖商品ID，不依赖订单ID
-
-**第三范式（3NF）：消除传递依赖**
-- 在 2NF 基础上，非主键字段不依赖其他非主键字段
-- ❌ 反例：`(员工ID, 部门ID, 部门名)`，部门名依赖部门ID（传递依赖）
-
-**反范式设计：**
-- 为性能可适度冗余（如文章表冗余作者名）
-- 阿里规范："**适度冗余，以空间换时间**"
-
-### 5. 表关系设计
-
-**一对一：** 用户表 + 用户详情表，主键相同或外键唯一
-**一对多：** 用户 → 文章，文章表存 `user_id`
-**多对多：** 文章 ↔ 标签，需要中间表 `article_tag(article_id, tag_id)`
+> 设计取舍：`article_tag` 用联合主键 `(article_id, tag_id)`，天然去重且左前缀可查"某文章的所有标签"；要反查"某标签下的文章"才需要 `idx_tag_id`。`like_record` 的 `uk_user_article` 是并发下防重复点赞的唯一可靠手段——先查再插一定会有两个人同时查到"没点过"。
 
 ```sql
--- 多对多中间表
-CREATE TABLE article_tag (
-    article_id BIGINT NOT NULL,
-    tag_id BIGINT NOT NULL,
-    PRIMARY KEY (article_id, tag_id),
-    FOREIGN KEY (article_id) REFERENCES article(id),
-    FOREIGN KEY (tag_id) REFERENCES tag(id)
-);
+-- 初始化数据：够跑下面所有查询
+INSERT INTO `user` (username, password, nickname, email) VALUES
+    ('zhangsan', '$2a$10$abcdefghijklmnopqrstuv', '张三', 'zhangsan@example.com'),
+    ('lisi',     '$2a$10$abcdefghijklmnopqrstuv', '李四', 'lisi@example.com');
+
+INSERT INTO category (name, sort) VALUES ('后端', 1), ('前端', 2), ('数据库', 3);
+INSERT INTO tag (name) VALUES ('Java'), ('MySQL'), ('Spring'), ('Vue');
+
+INSERT INTO article (title, content, summary, user_id, category_id, views, status) VALUES
+    ('JDBC 六步走',      '正文……', 'JDBC 基础',  1, 1, 120, 1),
+    ('索引为什么失效',   '正文……', 'MySQL 索引', 1, 3, 340, 1),
+    ('Servlet 生命周期', '正文……', 'Servlet',    2, 1,  80, 1),
+    ('草稿：还没写完',   '正文……', NULL,         2, 2,   0, 0);
+
+INSERT INTO article_tag (article_id, tag_id) VALUES (1,1),(1,2),(2,2),(3,1),(3,3);
+INSERT INTO comment (article_id, user_id, content) VALUES
+    (1, 2, '写得好'), (1, 2, '收藏了'), (2, 1, '补充一点');
 ```
-
----
-
-## 三、DML 数据操作
-
-### 1. 插入
 
 ```sql
--- 单条插入
-INSERT INTO user (username, age, email) VALUES ('张三', 25, 'zs@example.com');
-
--- 省略字段（按顺序全填）
-INSERT INTO user VALUES (NULL, '李四', 30, 'ls@example.com', 1, NOW(), NOW());
-
--- 批量插入（推荐，性能高）
-INSERT INTO user (username, age, email) VALUES
-    ('王五', 28, 'ww@example.com'),
-    ('赵六', 35, 'zl@example.com'),
-    ('钱七', 22, 'qq@example.com');
-
--- 插入或更新（主键/唯一键冲突时更新）
-INSERT INTO user (id, username, age) VALUES (1, '张三', 26)
-    ON DUPLICATE KEY UPDATE age = VALUES(age);
-
--- 忽略冲突
-INSERT IGNORE INTO user (username, email) VALUES ('张三', 'zs@example.com');
-```
-
-### 2. 更新
-
-```sql
--- 更新单条
-UPDATE user SET age = 26 WHERE id = 1;
-
--- 更新多条
-UPDATE user SET status = 0 WHERE age > 60;
-
--- 更新多个字段
-UPDATE user SET age = 30, email = 'new@example.com' WHERE id = 1;
-
--- 使用表达式
-UPDATE article SET views = views + 1 WHERE id = 100;
-
--- ⚠️ 不加 WHERE 会更新全表！
-```
-
-### 3. 删除
-
-```sql
--- 删除指定行
-DELETE FROM user WHERE id = 1;
-
--- 删除多条
-DELETE FROM user WHERE status = 0 AND create_time < '2024-01-01';
-
--- ⚠️ 不加 WHERE 会删除全表！
-```
-
-### 4. 安全建议
-
-- 执行 UPDATE/DELETE 前先用 SELECT 验证条件
-- 生产环境开启 `sql_safe_updates`（无 WHERE 不允许更新）
-- 重要操作先备份
-- 用事务包裹，验证后再提交
-
----
-
-## 四、DQL 查询
-
-### 1. 基础查询
-
-```sql
--- 查询所有列
-SELECT * FROM user;
-
--- 查询指定列
-SELECT id, username, age FROM user;
-
--- 别名
-SELECT username AS name, age AS 年龄 FROM user;
-
--- 去重
-SELECT DISTINCT status FROM user;
-
--- 限制行数
-SELECT * FROM user LIMIT 10;              -- 前 10 条
-SELECT * FROM user LIMIT 10 OFFSET 20;    -- 跳过 20，取 10（第 3 页，每页 10）
-SELECT * FROM user LIMIT 20, 10;          -- 等价写法
-```
-
-### 2. WHERE 条件
-
-```sql
--- 比较
-SELECT * FROM user WHERE age > 18;
-SELECT * FROM user WHERE age >= 18 AND age <= 60;
-SELECT * FROM user WHERE age BETWEEN 18 AND 60;
-
--- 逻辑
-SELECT * FROM user WHERE age > 18 AND status = 1;
-SELECT * FROM user WHERE age < 18 OR age > 60;
-SELECT * FROM user WHERE NOT status = 0;
-
--- IN / NOT IN
-SELECT * FROM user WHERE id IN (1, 2, 3);
-SELECT * FROM user WHERE status NOT IN (0, -1);
-
--- NULL 判断（不能用 =）
-SELECT * FROM user WHERE email IS NULL;
-SELECT * FROM user WHERE email IS NOT NULL;
-
--- 模糊查询
-SELECT * FROM user WHERE username LIKE '张%';    -- 以张开头的，走索引
-SELECT * FROM user WHERE username LIKE '%张';    -- 包含张，不走索引
-SELECT * FROM user WHERE username LIKE '%张%';   -- 不走索引
-SELECT * FROM user WHERE username LIKE '_三';    -- _ 匹配单个字符
-
--- 正则（性能差，慎用）
-SELECT * FROM user WHERE username REGEXP '^张';
-```
-
-### 3. 排序
-
-```sql
-SELECT * FROM user ORDER BY age;             -- 升序（默认 ASC）
-SELECT * FROM user ORDER BY age DESC;        -- 降序
-SELECT * FROM user ORDER BY age DESC, id ASC; -- 多字段
-SELECT * FROM user ORDER BY age DESC LIMIT 10; -- Top 10
-```
-
-### 4. 聚合函数
-
-| 函数 | 作用 |
-|------|------|
-| COUNT() | 计数 |
-| SUM() | 求和 |
-| AVG() | 平均 |
-| MAX() | 最大 |
-| MIN() | 最小 |
-
-```sql
-SELECT COUNT(*) FROM user;                    -- 总行数
-SELECT COUNT(email) FROM user;                -- 非 NULL 的 email 数
-SELECT SUM(views) FROM article;               -- 总浏览量
-SELECT AVG(age) FROM user;                    -- 平均年龄
-SELECT MAX(age), MIN(age) FROM user;          -- 最大最小
-```
-
-> 💡 **COUNT(*) vs COUNT(1) vs COUNT(字段)**：
-> - `COUNT(*)` 和 `COUNT(1)` 统计所有行
-> - `COUNT(字段)` 不统计 NULL
-> - InnoDB 中 `COUNT(*)` 有优化，性能不差
-
-### 5. 分组
-
-```sql
--- 按状态分组统计
-SELECT status, COUNT(*) AS cnt
-FROM user
-GROUP BY status;
-
--- 分组后过滤（HAVING）
-SELECT status, COUNT(*) AS cnt
-FROM user
-GROUP BY status
-HAVING cnt > 5;
-
--- 多字段分组
-SELECT status, YEAR(create_time) AS y, COUNT(*)
-FROM user
-GROUP BY status, y;
-
--- ⚠️ SELECT 的字段必须在 GROUP BY 中，或是聚合函数
-```
-
-> 💡 **WHERE vs HAVING**：
-> - WHERE 在分组**前**过滤，不能用于聚合函数
-> - HAVING 在分组**后**过滤，可用聚合函数
-
-### 6. 连接查询
-
-**内连接（INNER JOIN）：** 两表都匹配才返回
-```sql
-SELECT u.username, a.title
-FROM user u
-INNER JOIN article a ON u.id = a.user_id;
-```
-
-**左连接（LEFT JOIN）：** 左表全返回，右表无匹配填 NULL
-```sql
-SELECT u.username, a.title
-FROM user u
-LEFT JOIN article a ON u.id = a.user_id;
--- 结果：没有文章的用户也会出现，title 为 NULL
-```
-
-**右连接（RIGHT JOIN）：** 右表全返回
-```sql
-SELECT u.username, a.title
-FROM user u
-RIGHT JOIN article a ON u.id = a.user_id;
-```
-
-**全连接（FULL JOIN）：** MySQL 不直接支持，用 UNION 模拟
-```sql
-SELECT u.username, a.title FROM user u LEFT JOIN article a ON u.id = a.user_id
-UNION
-SELECT u.username, a.title FROM user u RIGHT JOIN article a ON u.id = a.user_id;
-```
-
-**自连接：** 表与自身连接（如查员工及其上级）
-```sql
-SELECT e.name AS 员工, m.name AS 上级
-FROM employee e
-LEFT JOIN employee m ON e.manager_id = m.id;
-```
-
-**连接对比：**
-| 类型 | 说明 |
-|------|------|
-| INNER JOIN | 交集 |
-| LEFT JOIN | 左表全部 + 交集 |
-| RIGHT JOIN | 右表全部 + 交集 |
-| FULL JOIN | 并集 |
-
-### 7. 子查询
-
-```sql
--- 标量子查询（返回单值）
-SELECT * FROM user WHERE age > (SELECT AVG(age) FROM user);
-
--- 列子查询（IN）
-SELECT * FROM user WHERE id IN (
-    SELECT user_id FROM article WHERE views > 1000
-);
-
--- 表子查询（FROM 中）
-SELECT t.username, t.cnt
-FROM (
-    SELECT u.username, COUNT(a.id) AS cnt
-    FROM user u LEFT JOIN article a ON u.id = a.user_id
-    GROUP BY u.id
-) t
-WHERE t.cnt > 5;
-
--- EXISTS（相关子查询）
-SELECT * FROM user u
-WHERE EXISTS (
-    SELECT 1 FROM article a WHERE a.user_id = u.id
-);
-```
-
-### 8. UNION
-
-```sql
--- UNION：去重合并
-SELECT username FROM user WHERE age < 18
-UNION
-SELECT username FROM user WHERE age > 60;
-
--- UNION ALL：不去重，性能好
-SELECT username FROM user WHERE age < 18
-UNION ALL
-SELECT username FROM user WHERE age > 60;
-```
-
----
-
-## 五、索引
-
-### 1. 索引是什么
-
-索引是**帮助 MySQL 高效获取数据的数据结构**（通常是 B+ 树），类似书的目录。
-
-**优点：** 加速查询、加速排序和分组
-**缺点：** 占空间、降低写入速度（增删改需维护索引）
-
-### 2. 索引类型
-
-| 类型 | 关键字 | 说明 |
-|------|--------|------|
-| 主键索引 | PRIMARY KEY | 唯一且非空，一张表一个 |
-| 唯一索引 | UNIQUE | 值唯一，可为 NULL |
-| 普通索引 | INDEX / KEY | 加速查询 |
-| 联合索引 | INDEX(a, b, c) | 多列组合 |
-| 全文索引 | FULLTEXT | 文本搜索（中文需 ngram） |
-
-### 3. 索引操作
-
-```sql
--- 创建索引
-CREATE INDEX idx_username ON user(username);
-CREATE UNIQUE INDEX uk_email ON user(email);
-CREATE INDEX idx_name_age ON user(username, age);  -- 联合索引
-
--- 建表时创建
-CREATE TABLE user (
-    id BIGINT PRIMARY KEY,
-    username VARCHAR(50),
-    INDEX idx_username (username)
-);
-
--- 修改表添加
-ALTER TABLE user ADD INDEX idx_age (age);
-
--- 查看索引
-SHOW INDEX FROM user;
-
--- 删除索引
-DROP INDEX idx_username ON user;
-ALTER TABLE user DROP INDEX idx_age;
-```
-
-### 4. 联合索引与最左前缀
-
-**联合索引 `(a, b, c)` 相当于创建了：**
-- `(a)`
-- `(a, b)`
-- `(a, b, c)`
-
-**最左前缀原则：**
-```sql
--- ✅ 走索引
-WHERE a = 1
-WHERE a = 1 AND b = 2
-WHERE a = 1 AND b = 2 AND c = 3
-
--- ❌ 不走索引（跳过 a）
-WHERE b = 2
-WHERE c = 3
-WHERE b = 2 AND c = 3
-
--- ⚠️ 部分走索引
-WHERE a = 1 AND c = 3   -- 只用到 a
-WHERE a = 1 AND b > 2 AND c = 3  -- 范围后失效，c 用不到
-```
-
-> 💡 联合索引中，**范围查询后的字段索引失效**。
-
-### 5. 索引失效场景
-
-| 场景 | 示例 | 原因 |
-|------|------|------|
-| 函数操作 | `WHERE YEAR(create_time) = 2024` | 索引列被计算 |
-| 运算 | `WHERE age + 1 = 20` | 同上 |
-| 类型转换 | `WHERE phone = 13800138000`（phone 是 varchar） | 隐式转换 |
-| 前导通配 | `WHERE name LIKE '%张'` | 无法定位 |
-| OR 连接非索引列 | `WHERE a = 1 OR b = 2`（b 无索引） | 全表扫描 |
-| 不等于 | `WHERE status != 1` | 优化器判断全表更快 |
-| IS NULL / IS NOT NULL | 视情况 | 取决于 NULL 比例 |
-| 使用 SELECT * | 覆盖索引失效 | 需回表 |
-
-**优化建议：**
-```sql
--- ❌ 函数
-WHERE YEAR(create_time) = 2024
--- ✅ 范围
-WHERE create_time >= '2024-01-01' AND create_time < '2025-01-01'
-
--- ❌ 前导通配
-WHERE name LIKE '%张'
--- ✅ 后缀通配（走索引）
-WHERE name LIKE '张%'
-
--- ❌ 类型转换
-WHERE phone = 13800138000
--- ✅
-WHERE phone = '13800138000'
-```
-
-### 6. EXPLAIN 执行计划
-
-```sql
-EXPLAIN SELECT * FROM user WHERE username = '张三';
-```
-
-**关键字段：**
-| 字段 | 说明 |
-|------|------|
-| id | 查询序号，越大越先执行 |
-| select_type | 查询类型（SIMPLE、PRIMARY、SUBQUERY） |
-| table | 表名 |
-| type | 访问类型（**关键**） |
-| possible_keys | 可能用到的索引 |
-| key | 实际用的索引 |
-| key_len | 索引使用长度 |
-| rows | 预估扫描行数 |
-| Extra | 额外信息 |
-
-**type 从好到坏：**
-```
-system > const > eq_ref > ref > range > index > ALL
-```
-- `const`：主键/唯一索引等值查询
-- `ref`：普通索引等值查询
-- `range`：范围查询
-- `index`：全索引扫描
-- `ALL`：**全表扫描，需要优化**
-
-**Extra 关键值：**
-- `Using index`：覆盖索引，好
-- `Using where`：需回表过滤
-- `Using filesort`：需额外排序，考虑加索引
-- `Using temporary`：用临时表，性能差
-
-### 7. 覆盖索引
-
-**覆盖索引：** 查询的字段全部在索引中，无需回表。
-```sql
--- 索引 (username, age)
-SELECT username, age FROM user WHERE username = '张三';  -- 覆盖索引
-SELECT * FROM user WHERE username = '张三';              -- 需回表
-```
-
-### 8. 索引设计原则
-
-1. **WHERE、ORDER BY、GROUP BY 涉及的列**考虑建索引
-2. **区分度高的列**优先（如手机号 vs 性别）
-3. **联合索引把等值查询放前面**，范围放后面
-4. **避免过多索引**（一般不超过 5-6 个）
-5. **频繁更新的列慎建索引**
-6. **小表不需要索引**（全表扫描更快）
-7. **用覆盖索引减少回表**
-
----
-
-## 六、事务
-
-### 1. 事务是什么
-
-事务是一组**原子性**的 SQL 操作，要么全部成功，要么全部失败。
-
-**经典例子：** 转账
-```sql
-START TRANSACTION;
-UPDATE account SET balance = balance - 100 WHERE id = 1;
-UPDATE account SET balance = balance + 100 WHERE id = 2;
-COMMIT;
--- 若中途出错，ROLLBACK
-```
-
-### 2. ACID 特性
-
-| 特性 | 说明 | 实现 |
-|------|------|------|
-| **A 原子性** | 要么全成功，要么全失败 | undo log |
-| **C 一致性** | 事务前后数据一致 | 由其他三个保证 |
-| **I 隔离性** | 并发事务互不干扰 | 锁 + MVCC |
-| **D 持久性** | 提交后永久保存 | redo log |
-
-### 3. 事务操作
-
-```sql
--- 开启事务
-START TRANSACTION;
--- 或
-BEGIN;
-
--- 提交
-COMMIT;
-
--- 回滚
-ROLLBACK;
-
--- 保存点
-SAVEPOINT sp1;
--- ... 操作 ...
-ROLLBACK TO sp1;  -- 回滚到保存点
-
--- 查看自动提交状态
-SHOW VARIABLES LIKE 'autocommit';
--- 关闭自动提交
-SET autocommit = 0;
-```
-
-### 4. 并发问题
-
-| 问题 | 说明 |
-|------|------|
-| **脏读** | 读到其他事务未提交的数据 |
-| **不可重复读** | 同一事务内两次读同一行，结果不同（其他事务修改并提交） |
-| **幻读** | 同一事务内两次范围查询，行数不同（其他事务插入并提交） |
-
-### 5. 隔离级别
-
-| 隔离级别 | 脏读 | 不可重复读 | 幻读 |
-|----------|------|------------|------|
-| READ UNCOMMITTED | ✅ | ✅ | ✅ |
-| READ COMMITTED | ❌ | ✅ | ✅ |
-| REPEATABLE READ（MySQL 默认） | ❌ | ❌ | ✅（MySQL 用间隙锁解决） |
-| SERIALIZABLE | ❌ | ❌ | ❌ |
-
-```sql
--- 查看隔离级别
-SELECT @@transaction_isolation;
-
--- 设置隔离级别
-SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
-```
-
-**选择建议：**
-- 大多数场景用 **REPEATABLE READ**（MySQL 默认，安全）
-- 高并发场景可用 **READ COMMITTED**（如 Oracle 默认）
-
-### 6. MVCC 简介
-
-MVCC（Multi-Version Concurrency Control，多版本并发控制）通过**版本链 + undo log + ReadView**实现：
-- 读操作不加锁，读历史版本
-- 写操作加锁
-- 实现"读写不阻塞"
-
-**当前读 vs 快照读：**
-- 快照读：普通 SELECT，读 MVCC 快照
-- 当前读：`SELECT ... FOR UPDATE`、`UPDATE`、`DELETE`，读最新版本并加锁
-
-### 7. 锁
-
-**按粒度：**
-- 表锁：开销小，并发低
-- 行锁：开销大，并发高（InnoDB 支持）
-
-**按类型：**
-- 共享锁（S 锁）：`SELECT ... LOCK IN SHARE MODE`
-- 排他锁（X 锁）：`SELECT ... FOR UPDATE`、`UPDATE`、`DELETE`
-
-**间隙锁（Gap Lock）：** RR 级别下防止幻读，锁住范围间隙。
-
-**死锁：** 两个事务互相等待对方持有的锁。MySQL 会自动检测并回滚其中一个。
-
-**避免死锁：**
-- 按固定顺序访问资源
-- 事务尽量短小
-- 减少锁范围
-
----
-
-## 七、实战：博客系统数据库设计
-
-### 1. 需求分析
-
-**功能：**
-- 用户注册登录
-- 发布文章（含分类、标签）
-- 评论文章
-- 文章点赞、收藏
-
-### 2. E-R 关系
-
-```
-用户 1 ──── N 文章
-用户 1 ──── N 评论
-分类 1 ──── N 文章
-文章 N ──── N 标签（中间表）
-文章 1 ──── N 评论
-```
-
-### 3. 建表 SQL
-
-```sql
--- 数据库
-CREATE DATABASE IF NOT EXISTS blog
-    DEFAULT CHARACTER SET utf8mb4
-    DEFAULT COLLATE utf8mb4_unicode_ci;
-USE blog;
-
--- 用户表
-CREATE TABLE `user` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '主键',
-    `username` VARCHAR(50) NOT NULL COMMENT '用户名',
-    `password` VARCHAR(100) NOT NULL COMMENT '密码（加密存储）',
-    `nickname` VARCHAR(50) COMMENT '昵称',
-    `avatar` VARCHAR(255) COMMENT '头像 URL',
-    `email` VARCHAR(100) COMMENT '邮箱',
-    `status` TINYINT DEFAULT 1 COMMENT '状态：1正常 0禁用',
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_username` (`username`),
-    UNIQUE KEY `uk_email` (`email`),
-    KEY `idx_create_time` (`create_time`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
-
--- 分类表
-CREATE TABLE `category` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `name` VARCHAR(50) NOT NULL COMMENT '分类名',
-    `sort` INT DEFAULT 0 COMMENT '排序',
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_name` (`name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='分类表';
-
--- 标签表
-CREATE TABLE `tag` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `name` VARCHAR(50) NOT NULL,
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_name` (`name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='标签表';
-
--- 文章表
-CREATE TABLE `article` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `title` VARCHAR(200) NOT NULL COMMENT '标题',
-    `content` LONGTEXT NOT NULL COMMENT '内容',
-    `summary` VARCHAR(500) COMMENT '摘要',
-    `cover` VARCHAR(255) COMMENT '封面图',
-    `user_id` BIGINT NOT NULL COMMENT '作者 ID',
-    `category_id` BIGINT COMMENT '分类 ID',
-    `views` INT DEFAULT 0 COMMENT '浏览量',
-    `likes` INT DEFAULT 0 COMMENT '点赞数',
-    `status` TINYINT DEFAULT 1 COMMENT '状态：1发布 0草稿 2删除',
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    KEY `idx_user_id` (`user_id`),
-    KEY `idx_category_id` (`category_id`),
-    KEY `idx_create_time` (`create_time`),
-    KEY `idx_status_create` (`status`, `create_time`),
-    FULLTEXT KEY `ft_title_content` (`title`, `content`) WITH PARSER ngram
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文章表';
-
--- 文章标签关联表（多对多）
-CREATE TABLE `article_tag` (
-    `article_id` BIGINT NOT NULL,
-    `tag_id` BIGINT NOT NULL,
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (`article_id`, `tag_id`),
-    KEY `idx_tag_id` (`tag_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文章标签关联表';
-
--- 评论表（支持嵌套评论）
-CREATE TABLE `comment` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `article_id` BIGINT NOT NULL COMMENT '文章 ID',
-    `user_id` BIGINT NOT NULL COMMENT '评论者 ID',
-    `parent_id` BIGINT DEFAULT NULL COMMENT '父评论 ID（NULL 为顶层）',
-    `content` VARCHAR(1000) NOT NULL COMMENT '评论内容',
-    `status` TINYINT DEFAULT 1 COMMENT '状态：1正常 0删除',
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    KEY `idx_article_id` (`article_id`),
-    KEY `idx_user_id` (`user_id`),
-    KEY `idx_parent_id` (`parent_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评论表';
-
--- 点赞表（用户对文章的点赞，防重复）
-CREATE TABLE `like_record` (
-    `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
-    `user_id` BIGINT NOT NULL,
-    `article_id` BIGINT NOT NULL,
-    `create_time` DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_user_article` (`user_id`, `article_id`),
-    KEY `idx_article_id` (`article_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='点赞记录表';
-```
-
-### 4. 初始化数据
-
-```sql
-INSERT INTO category (name, sort) VALUES
-    ('Java', 1), ('数据库', 2), ('前端', 3), ('算法', 4);
-
-INSERT INTO `user` (username, password, nickname) VALUES
-    ('admin', 'e10adc3949ba59abbe56e057f20f883e', '管理员'),
-    ('zhangsan', 'e10adc3949ba59abbe56e057f20f883e', '张三');
-
-INSERT INTO article (title, content, summary, user_id, category_id) VALUES
-    ('Java 入门', 'Java 是一门...', 'Java 基础介绍', 1, 1),
-    ('MySQL 索引原理', 'B+ 树...', '索引详解', 1, 2),
-    ('Vue 实战', 'Vue3...', 'Vue 教程', 2, 3);
-
-INSERT INTO tag (name) VALUES ('Java'), ('MySQL'), ('Vue'), ('入门');
-INSERT INTO article_tag (article_id, tag_id) VALUES (1, 1), (1, 4), (2, 2), (3, 3);
-```
-
-### 5. 常用业务查询
-
-**查询文章列表（带作者、分类）：**
-```sql
+-- ① 列表页：带作者与分类名（走 idx_status_create，ORDER BY 也能用上索引）
 SELECT a.id, a.title, a.summary, a.views, a.create_time,
        u.nickname AS author, c.name AS category
 FROM article a
-LEFT JOIN `user` u ON a.user_id = u.id
+LEFT JOIN `user` u   ON a.user_id = u.id
 LEFT JOIN category c ON a.category_id = c.id
 WHERE a.status = 1
 ORDER BY a.create_time DESC
 LIMIT 10 OFFSET 0;
-```
 
-**查询文章详情（带标签）：**
-```sql
-SELECT a.*, u.nickname AS author, c.name AS category,
-       GROUP_CONCAT(t.name) AS tags
+-- ② 详情页：一次查出标签，靠 GROUP_CONCAT 免掉 N+1
+SELECT a.id, a.title, a.content, u.nickname AS author, c.name AS category,
+       GROUP_CONCAT(t.name ORDER BY t.id SEPARATOR ',') AS tags
 FROM article a
-LEFT JOIN `user` u ON a.user_id = u.id
-LEFT JOIN category c ON a.category_id = c.id
+LEFT JOIN `user` u      ON a.user_id = u.id
+LEFT JOIN category c    ON a.category_id = c.id
 LEFT JOIN article_tag at ON a.id = at.article_id
-LEFT JOIN tag t ON at.tag_id = t.id
+LEFT JOIN tag t          ON at.tag_id = t.id
 WHERE a.id = 1
-GROUP BY a.id;
-```
+GROUP BY a.id;      -- ONLY_FULL_GROUP_BY 下 a.id 是主键，其余列函数依赖它，不会报错
 
-**查询每篇文章的评论数：**
-```sql
+-- ③ 评论数排行：LEFT JOIN 保证零评论的文章也在结果里
 SELECT a.id, a.title, COUNT(c.id) AS comment_count
 FROM article a
-LEFT JOIN comment c ON a.id = c.article_id AND c.status = 1
+LEFT JOIN comment c ON a.id = c.article_id AND c.status = 1  -- 条件写在 ON 里，别写 WHERE
 WHERE a.status = 1
 GROUP BY a.id
-ORDER BY comment_count DESC;
+ORDER BY comment_count DESC
+LIMIT 10;
+
+-- ④ 搜索：小数据量用 LIKE，大数据量走全文索引（ngram 分词器支持中文）
+SELECT id, title FROM article
+WHERE status = 1 AND MATCH(title, content) AGAINST('索引' IN NATURAL LANGUAGE MODE)
+ORDER BY MATCH(title, content) AGAINST('索引' IN NATURAL LANGUAGE MODE) DESC;
 ```
 
-**查询热门文章（按点赞数）：**
+> ③ 里 `c.status = 1` 如果写到 `WHERE`，`LEFT JOIN` 会被降级成 `INNER JOIN`（`NULL` 行被条件过滤掉），零评论的文章就消失了。
+
 ```sql
-SELECT a.id, a.title, a.likes, a.views
-FROM article a
-WHERE a.status = 1
-ORDER BY a.likes DESC, a.views DESC
+-- ⑤ 每个分类的文章数：条件必须写在 ON 里，否则 LEFT JOIN 退化成 INNER JOIN，空分类消失
+SELECT c.id, c.name, COUNT(a.id) AS article_count
+FROM category c
+LEFT JOIN article a ON a.category_id = c.id AND a.status = 1
+GROUP BY c.id
+ORDER BY article_count DESC;
+
+-- ⑥ 标签云：按使用次数排序（article_tag 上的 idx_tag_id 支撑这次 JOIN）
+SELECT t.id, t.name, COUNT(at.article_id) AS use_count
+FROM tag t
+LEFT JOIN article_tag at ON t.id = at.tag_id
+GROUP BY t.id
+HAVING use_count > 0
+ORDER BY use_count DESC
 LIMIT 10;
 ```
 
-**查询评论树（含回复）：**
-```sql
-SELECT c.*, u.nickname AS commenter,
-       p.content AS parent_content, pu.nickname AS parent_user
-FROM comment c
-LEFT JOIN `user` u ON c.user_id = u.id
-LEFT JOIN comment p ON c.parent_id = p.id
-LEFT JOIN `user` pu ON p.user_id = pu.id
-WHERE c.article_id = 1 AND c.status = 1
-ORDER BY c.create_time;
-```
-
-**统计每个分类的文章数：**
-```sql
-SELECT c.id, c.name, COUNT(a.id) AS article_count
-FROM category c
-LEFT JOIN article a ON c.id = a.category_id AND a.status = 1
-GROUP BY c.id
-ORDER BY c.sort;
-```
-
-**搜索文章（标题或内容）：**
-```sql
--- 普通 LIKE（小数据量）
-SELECT id, title, summary FROM article
-WHERE status = 1 AND (title LIKE '%Java%' OR content LIKE '%Java%')
-ORDER BY create_time DESC;
-
--- 全文索引（大数据量，中文需 ngram）
-SELECT id, title, MATCH(title, content) AGAINST('Java' IN NATURAL LANGUAGE MODE) AS score
-FROM article
-WHERE MATCH(title, content) AGAINST('Java' IN NATURAL LANGUAGE MODE)
-ORDER BY score DESC;
-```
-
----
-
-## 八、常见问题与优化
-
-### 1. 慢查询排查
+**深分页优化**（`LIMIT 1000000, 10` 要扫描 100 万行再丢掉）：
 
 ```sql
--- 查看慢查询日志是否开启
-SHOW VARIABLES LIKE 'slow_query_log';
-SHOW VARIABLES LIKE 'long_query_time';
-
--- 开启慢查询（临时）
-SET GLOBAL slow_query_log = ON;
-SET GLOBAL long_query_time = 1; -- 超过 1 秒记录
-
--- 查看慢查询日志位置
-SHOW VARIABLES LIKE 'slow_query_log_file';
-```
-
-### 2. SQL 优化技巧
-
-| 技巧 | 说明 |
-|------|------|
-| 用 EXPLAIN 分析 | 关注 type、key、rows、Extra |
-| 避免 SELECT * | 只查需要的列，可用覆盖索引 |
-| 用 LIMIT 限制 | 避免返回大量数据 |
-| 用 JOIN 代替子查询 | 通常 JOIN 更快 |
-| 用 EXISTS 代替 IN | 大表时 EXISTS 更优 |
-| 批量操作 | 用批量 INSERT 代替循环单条 |
-| 分页优化 | 大 OFFSET 用 `WHERE id > ?` 代替 |
-| 避免函数操作索引列 | 如 `WHERE DATE(create_time) = ...` |
-
-**分页优化示例：**
-```sql
--- ❌ 慢：OFFSET 很大时扫描大量行
+-- ❌ 越翻越慢
 SELECT * FROM article ORDER BY id LIMIT 1000000, 10;
 
--- ✅ 快：记住上一页最后 ID
+-- ✅ 游标式：记住上一页最后一个 id（适合"下一页"，不支持跳页）
 SELECT * FROM article WHERE id > 1000000 ORDER BY id LIMIT 10;
+
+-- ✅ 延迟关联：先用覆盖索引拿到 10 个主键，再回表取整行（支持跳页）
+SELECT a.* FROM article a
+JOIN (SELECT id FROM article ORDER BY id LIMIT 1000000, 10) t ON a.id = t.id;
 ```
 
-### 3. 常见问题
+**慢查询定位**：`SHOW VARIABLES LIKE 'slow_query_log';` / `long_query_time`；临时开 `SET GLOBAL slow_query_log = ON; SET GLOBAL long_query_time = 1;`，再用 `mysqldumpslow` 或 `pt-query-digest` 排序。线上先用 `SHOW FULL PROCESSLIST` 看谁在跑。
 
-| 问题 | 原因 | 解决 |
-|------|------|------|
-| 中文乱码 | 字符集不一致 | 库、表、连接都用 utf8mb4 |
-| 连接超时 | 连接泄漏 | 用连接池，及时关闭 |
-| 死锁 | 加锁顺序不一致 | 固定顺序，短事务 |
-| 主从延迟 | 复制异步 | 关键读走主库 |
-| 索引失效 | 函数、类型转换 | 参考索引失效场景 |
-| 数据量过大 | 单表千万级 | 分库分表、归档 |
+**优化手段分层**（按成本从低到高，别一上来就谈分库分表）：
 
----
+| 层次 | 手段 | 典型收益 |
+|---|---|---|
+| SQL 层 | 只取需要的列、去掉 `SELECT *`、消除 `N+1`、深分页改游标 | 中 |
+| 索引层 | 建覆盖索引、调整联合索引顺序、删冗余索引 | 高 |
+| 表结构层 | 大字段拆表、冷热数据分离、适度反范式减少 JOIN | 中 |
+| 架构层 | Redis 缓存、读写分离、分库分表 | 高（成本也高） |
 
-## 九、实践练习
+优化顺序固定为：`EXPLAIN` 定位瓶颈 → 补/改索引 → 改写 SQL → 才考虑架构。每次只改一个变量并压测对比，否则无法归因；也别对着一条只在报表里跑的 SQL 做微优化。
 
-### 练习 1：建表与约束
-1. 创建 `student` 表（id, name, age, gender, class_id）
-2. 创建 `class` 表（id, name, teacher）
-3. 添加外键约束
-4. 插入测试数据
+## 八、常见坑与排错
 
-### 练习 2：基础查询
-- 查询年龄 > 18 的学生
-- 按年龄降序排列
-- 统计每个班级的学生数
-- 查询平均年龄
+| 现象 | 根因 | 排查 / 修复 |
+|---|---|---|
+| `ERROR 1071 (42000): Specified key was too long; max key length is 3072 bytes` | `utf8mb4` 下 `VARCHAR(768)` 以上建索引超限（4 字节/字符） | 缩短列或用前缀索引 `INDEX (col(191))`；联合索引总长度别超 3072 |
+| `Incorrect string value: '\xF0\x9F\x98\x80' for column ...` | 存 emoji 进 `utf8mb3` 列 | 库/表/连接全改 `utf8mb4`；`ALTER TABLE ... CONVERT TO CHARACTER SET utf8mb4` |
+| `ERROR 1215 (HY000): Cannot add foreign key constraint` | 两表引擎、列类型、字符集/排序规则不一致 | `SHOW CREATE TABLE` 对比双方；`InnoDB` 对 `InnoDB`，`BIGINT` 对 `BIGINT` |
+| `Deadlock found when trying to get lock; try restarting transaction` | 加锁顺序不一致或间隙锁互等 | 固定顺序；缩短事务；`SHOW ENGINE INNODB STATUS` 看 `LATEST DETECTED DEADLOCK`；应用层要重试 |
+| `Lock wait timeout exceeded; try restarting transaction` | 有长事务持锁不放（默认 `innodb_lock_wait_timeout = 50` 秒） | `SELECT * FROM information_schema.innodb_trx` 找长事务；查 `performance_schema.data_locks` |
+| `Expression #2 of SELECT list is not in GROUP BY clause ...` | 5.7+ 默认开启 `ONLY_FULL_GROUP_BY` | 把列加进 `GROUP BY`，或用 `ANY_VALUE(col)`；别直接关 `sql_mode` |
+| `You can't specify target table 'x' for update in FROM clause` | `UPDATE` 的子查询里又读了同一张表 | 套一层派生表 `UPDATE t JOIN (SELECT ...) d ON ...` |
+| 查询突然变慢、`type=ALL` | 索引列上加了函数，或 `varchar` 列被数字比较 | `EXPLAIN` 看 `key` 是否为 `NULL`；按"索引失效清单"逐条对 |
+| `COUNT(*)` 比预想的大很多 | JOIN 造成行放大（一对多） | 改成 `COUNT(DISTINCT a.id)`，或先聚合再 JOIN |
+| `SUM()` 返回 `NULL` 而不是 0 | 没有任何行时聚合返回 `NULL` | `IFNULL(SUM(x), 0)` |
+| `WHERE name = '张三'` 查不到但表里明明有 | 尾空格（`CHAR` 补齐 / 录入带空格）或大小写与排序规则 | `WHERE name LIKE '张三%'` 试；`LENGTH(name)` 与 `CHAR_LENGTH(name)` 对比定位空格 |
+| 主从/读写分离下刚写入查不到 | 主从复制异步，存在延迟 | 关键读走主库；或写后短时间内强制读主 |
 
-### 练习 3：多表连接
-- 查询学生及其班级名
-- 查询没有学生的班级
-- 查询每个班级年龄最大的学生
+## 九、递进练习
 
-### 练习 4：索引优化
-1. 给 `student.name` 建索引
-2. 用 EXPLAIN 查看 `WHERE name = 'xxx'` 的执行计划
-3. 对比加索引前后的 type 和 rows
-4. 尝试让索引失效（用函数），观察变化
+**任务 1（基础）**：用第二章的 `clazz` / `student` 建表，插 3 个班 20 个学生，写出：年龄 > 18 的学生、每班人数、平均年龄、没有学生的班级。
+验收：`GROUP BY` 查询在 `ONLY_FULL_GROUP_BY` 开启时不报错；"没有学生的班级"用 `LEFT JOIN ... WHERE s.id IS NULL` 实现。
 
-### 练习 5：事务验证
-1. 创建 `account` 表
-2. 开启事务，转账，中途 ROLLBACK，验证数据未变
-3. 模拟并发，观察不同隔离级别的现象
+**任务 2（综合）**：在博客库上跑通第七章 ①~④ 四条查询，并用 `EXPLAIN` 逐条记录 `type` / `key` / `rows` / `Extra`。
+验收：① 的 `type` 应为 `ref` 或 `range` 且 `Extra` 不含 `Using filesort`；② 能解释为什么 `GROUP BY a.id` 不触发 `ONLY_FULL_GROUP_BY`；④ 的 `type` 应为 `fulltext`。
 
-### 练习 6：博客系统完善
-- 在博客系统基础上，增加"收藏"功能表
-- 增加"关注用户"功能表（多对多）
-- 编写查询：某用户关注的人的最新文章
+**任务 3（进阶）**：用两个 `mysql` 会话手工复现三件事：① `REPEATABLE READ` 下的不可重复读免疫（一边改一边读）；② 间隙锁导致的插入阻塞；③ 一次死锁并读懂 `SHOW ENGINE INNODB STATUS` 的输出。
+验收：能说清"为什么第二次 `SELECT` 还是老值"（ReadView 复用）、"为什么插入被卡住"（间隙锁）、"为什么死锁是重试而不是改代码"。
 
----
+## 十、小结
 
-## 十、总结与拓展
+### 一句话记住
 
-### 今日总结
-- **SQL 分五类**：DDL、DML、DQL、DCL、TCL
-- **数据类型**：整数用 BIGINT，金额用 DECIMAL，字符串用 VARCHAR，长文本用 TEXT
-- **约束**：主键、外键、唯一、非空、默认、检查
-- **三大范式**：原子性、消除部分依赖、消除传递依赖，可适度反范式
-- **查询**：WHERE、ORDER BY、GROUP BY、HAVING、JOIN、子查询、UNION
-- **索引**：加速查询，注意最左前缀和失效场景，用 EXPLAIN 分析
-- **事务**：ACID，四种隔离级别，MySQL 默认 RR
-- **设计**：合理选型、适度冗余、规范命名、按需索引
+- 建表：`ENGINE=InnoDB`、`utf8mb4`、显式主键、金额 `DECIMAL`、时间 `DATETIME`。
+- 联合索引 `(a,b,c)` 只支持 `a`、`ab`、`abc`，**最左前缀一断，后面的列只能过滤不能定位**。
+- 索引失效的三个高频原因：列上做函数/运算、`varchar` 列与数字比较、前导 `%`。
+- `EXPLAIN` 看四样：`type` 别有 `ALL`、`key` 对不对、`rows` 量级、`Extra` 别出现 `filesort` / `temporary`。
+- 事务：MySQL 默认 RR；快照读靠 MVCC（undo log 版本链 + ReadView），当前读靠 next-key lock。
 
-### 核心记忆点
-```
-建表：CREATE TABLE ... ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-查询：SELECT ... FROM ... JOIN ... WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT
-索引：联合索引 (a,b,c) 支持 a、ab、abc，不支持 bc
-失效：函数、运算、类型转换、前导通配
-事务：START TRANSACTION → COMMIT / ROLLBACK
-隔离：RU < RC < RR（默认） < SERIALIZABLE
-优化：EXPLAIN 看 type（避免 ALL）、key、rows、Extra
-分页：大 OFFSET 用 WHERE id > ?
-```
+### 高频面试题
 
-### 拓展阅读
-- [MySQL 官方文档](https://dev.mysql.com/doc/)
-- [MySQL 索引原理（B+ 树）](https://dev.mysql.com/doc/refman/8.0/en/innodb-index-types.html)
-- [《高性能 MySQL》](https://book.douban.com/subject/23008813/)
-- [阿里 Java 开发手册（数据库部分）](https://github.com/alibaba/p3c)
+1. **为什么用 B+ 树而不是 B 树或哈希？** B+ 树非叶子只存键和页号，扇出大、树矮（三层约 2000 万行），叶子层有序链表让范围查询顺序扫；B 树非叶也存数据导致树更高、范围查要跨层回溯；哈希只支持等值，不支持范围、排序和最左前缀。
+2. **什么是回表？怎么避免？** 二级索引叶子只存索引列 + 主键，查其他列要拿主键再回聚簇索引查一次。让 `SELECT` 的列全被索引覆盖即可，`Extra: Using index` 就是覆盖索引。
+3. **联合索引 `(a,b,c)`，`WHERE b=1` 为什么用不上？`WHERE a=1 AND c=3` 用了几列？** 索引按 a→b→c 字典序排列，b 跨 a 无序，没有入口可二分；后者只用上 a 定位，c 可作索引下推过滤但不参与定位。
+4. **RR 为什么能防幻读？MVCC 的 ReadView 怎么判断可见性？** 快照读复用第一次读时创建的 ReadView（字段 `m_ids`、`min_trx_id`、`max_trx_id`、`creator_trx_id`）：自己的改动可见、早于 `min_trx_id` 可见、晚于 `max_trx_id` 不可见、落在中间看是否在 `m_ids` 里，不可见就沿 `DB_ROLL_PTR` 找上一版本；当前读（`FOR UPDATE`/`UPDATE`）则用 next-key lock 锁住区间挡插入。RC 每次 `SELECT` 都重建 ReadView，所以会幻读。
+5. **`Using filesort` 和 `Using temporary` 分别意味着什么？** 前者表示 `ORDER BY` 用不上索引顺序、需要额外排序；后者表示需要临时表（`GROUP BY` 无索引列、`DISTINCT`、`UNION`），临时表落磁盘时性能断崖。
+6. **`!=`、`IS NULL` 一定让索引失效吗？** 不一定。选择性高时 `!=` 仍走 `range`；`IS NULL` 在 B+ 树里也有序，完全可以用索引。用不用由优化器按成本决定，用 `EXPLAIN` 验证而不是背结论。
 
-### 明日预告
-Day 7 将进行 **综合实战：用户管理系统**，整合 Day1-6 所学（Servlet + JSP + JDBC + MySQL），完成一个带分页、搜索、登录拦截的完整 CRUD 项目。
+### 明日衔接
+
+Day7 把 Day1~6 拼起来做用户管理系统：Servlet 收参 → Service 管事务 → JDBC 落库，本篇的索引与分页直接决定列表页能不能扛住数据量。

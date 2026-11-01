@@ -1,1090 +1,682 @@
+# Day1：HTTP 与 Web 基础
 
+> 主线：这是 14 天的地基。Day2 之后你写的每一个 `HttpServletRequest` 方法，取的都是本篇报文里某一行的值。
+> 上一篇：0. 基本概念（静态/动态 Web、URL、容器） ｜ 下一篇：Day2 Java Web 开发环境与 Servlet 入门
 
-## 学习目标
+> 本篇解决三件事：报文长什么样、状态怎么保持、接口怎么设计。全部可以用本机 Tomcat（`localhost:8080`）加 `curl`／F12 验证。
 
-- 理解 HTTP 协议的本质：请求/响应模型、无状态特性
-- 掌握 HTTP 请求方法（GET/POST/PUT/DELETE 等）及语义
-- 掌握 HTTP 状态码分类与常见码含义
-- 熟练理解 HTTP Header、Cookie、Session 机制
-- 理解 RESTful API 设计思想与规范
-- 掌握 JSON 数据格式
-- 知道前端如何通过 Ajax / fetch 调用后端接口
-- 会用 Postman 和浏览器开发者工具抓包分析请求
+## 一、HTTP 是什么
 
----
+HTTP（HyperText Transfer Protocol，超文本传输协议）是**应用层**的请求／响应式文本协议。一次交互永远是：客户端发一份报文，服务器回一份报文，然后（逻辑上）结束。
 
-## 一、HTTP 协议概述
+| 特点 | 具体含义 | 带来的后果 |
+|---|---|---|
+| 请求／响应 | 客户端主动发起，服务器被动应答 | 服务器不能主动推消息（要推得靠 WebSocket／SSE） |
+| 无状态 | 协议本身不记录上一次请求 | 登录状态必须靠 Cookie／Session／Token 自己带 |
+| 无连接（逻辑上） | HTTP/1.1 默认 Keep-Alive 复用 TCP 连接 | 复用省下握手开销，但一条连接上仍会队头阻塞 |
+| 明文 | 报文是纯文本，可读也可改 | 必须上 HTTPS，否则密码在网络裸奔 |
+| 可扩展 | 靠 Header 和 Content-Type 承载任意数据 | 传 JSON、文件、视频都只是换类型 |
 
-### 1. 什么是 HTTP
+**版本演进只记三件事**：HTTP/1.0 每次请求新建连接；HTTP/1.1 引入 Keep-Alive、`Host` 头（一个 IP 托管多个域名）和管道化；HTTP/2 改为二进制分帧 + 单连接多路复用 + HPACK 头部压缩。HTTP/3 换到 QUIC（UDP），绕开 TCP 层的队头阻塞。
 
-HTTP（HyperText Transfer Protocol，超文本传输协议）是**应用层**协议，用于客户端和服务器之间传输数据。它是 Web 的基石，几乎所有 Web 通信都基于 HTTP。
+**HTTP 与 HTTPS**：默认端口 80／443；HTTPS = HTTP + TLS，多了证书校验、加密与完整性保护。现代站点几乎全 HTTPS，浏览器对 HTTP 页面直接标"不安全"。
 
-**核心特点：**
+### 1. 一次请求在路上经历了什么
 
-| 特点 | 说明 |
-|------|------|
-| 请求/响应模型 | 客户端发请求，服务器返回响应 |
-| 无状态 | 服务器不保存客户端状态（需 Cookie/Session 补充） |
-| 无连接 | HTTP/1.1 之前每次请求新建连接；1.1 支持 Keep-Alive |
-| 明文传输 | HTTP 是明文，HTTPS 加密 |
-| 灵活 | 可传输文本、图片、视频、JSON 等任意数据 |
-| 简单 | 报文格式简单，易于理解和实现 |
+```text
+① 解析 URL → DNS 查 A 记录（浏览器缓存 → 系统缓存 → hosts → 递归查询）
+② TCP 三次握手（HTTP/3 换成 QUIC 的一次往返握手）
+③ HTTPS 再加 TLS 握手：校验证书链、协商对称密钥
+④ 发请求报文
+⑤ 服务器处理，回响应
+⑥ 浏览器解析 HTML，按需再发 N 个请求（CSS／JS／图片／字体）
+⑦ 连接 Keep-Alive 复用，空闲超时后关闭
+```
 
-### 2. HTTP 版本演进
+首屏慢的大头通常在 ①③⑥，而不是 ⑤。这解释了两条优化直觉：**减少请求数**（合并静态资源）和**减少体积**（压缩、按需加载）比优化 SQL 更立竿见影。
 
-| 版本 | 年份 | 特点 |
-|------|------|------|
-| HTTP/0.9 | 1991 | 只支持 GET，无 Header |
-| HTTP/1.0 | 1996 | 支持 POST、Header、状态码，每次请求新建连接 |
-| HTTP/1.1 | 1997 | Keep-Alive 长连接、管道化、Host 头，**至今广泛使用** |
-| HTTP/2 | 2015 | 二进制分帧、多路复用、头部压缩、服务器推送 |
-| HTTP/3 | 2022 | 基于 QUIC（UDP），更低延迟 |
+### 2. 常打交道的端口
 
-> 💡 面试常问 HTTP/1.1 与 HTTP/2 的区别：HTTP/2 多路复用（一个连接并行多个请求）、头部压缩（HPACK）、二进制传输、服务器推送。
+| 端口 | 服务 | 备注 |
+|---|---|---|
+| 80／443 | HTTP／HTTPS | 浏览器默认端口，URL 里不写 |
+| 8080 | Tomcat 默认 | 本机就是 `localhost:8080` |
+| 3306 | MySQL | JDBC URL 里的端口 |
+| 5173／3000 | Vite／Node 开发服务器 | 前后端分离时跨域的来源 |
+| 6379 | Redis | 存 Session、缓存 |
 
-### 3. HTTP 与 HTTPS
-
-| 特性 | HTTP | HTTPS |
-|------|------|-------|
-| 端口 | 80 | 443 |
-| 加密 | 无 | TLS/SSL |
-| 证书 | 无 | 需要 CA 证书 |
-| 安全性 | 明文，可被窃听/篡改 | 加密，安全 |
-| 性能 | 略快 | 略慢（握手开销） |
-
-> 💡 现代网站几乎都用 HTTPS，浏览器对 HTTP 站点标记"不安全"。
-
----
+> **💡 深挖：无状态与 Cookie／Session 到底是什么关系**
+>
+> HTTP 无状态不是缺陷，是取舍：服务器不存上下文，才能任意加机器、任意把请求路由到任一台。代价是"我不认识你"，于是每一份请求都得自带身份。
+>
+> 补状态有两层，别混：
+> - **Cookie 是传输机制**——浏览器在 `Cookie` 头里自动回传一小段文本，它本身不存业务状态。
+> - **Session 是存储机制**——数据在服务器内存，`JSESSIONID` 只是那把钥匙，钥匙靠 Cookie 运输。
+>
+> 所以「Session 依赖 Cookie」说的其实是"钥匙依赖 Cookie 运输"。禁 Cookie 时 Servlet 规范留了 URL 重写（`response.encodeURL()`，把 `;jsessionid=xxx` 拼进 URL），但它会泄露 ID、且对静态资源无效，现代基本不用。
+>
+> JWT 被称作"无状态方案"，是因为它把状态**签进令牌本身**，服务器只验签不存储——代价是没法主动让某个令牌失效（要踢人得靠黑名单或短过期 + 刷新令牌）。
 
 ## 二、HTTP 请求
 
-### 1. 请求报文结构
+### 1. 报文结构
 
-```
-请求行：方法 路径 协议版本\r\n
-请求头：Header1: value1\r\n
-        Header2: value2\r\n
-        \r\n
-请求体：数据（可选）
+```text
+请求行：方法 SP 路径 SP 协议版本 CRLF
+请求头：Name: value CRLF（可多行）
+空行：  CRLF            ← 头和体的分隔符，不能省
+请求体：字节（可选）
 ```
 
-**完整示例：**
 ```http
-POST /api/login HTTP/1.1
-Host: example.com
+POST /my-web-app/login HTTP/1.1
+Host: localhost:8080
 User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)
-Content-Type: application/json; charset=UTF-8
-Content-Length: 45
-Accept: application/json
-Cookie: JSESSIONID=ABC123
-Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 30
+Cookie: JSESSIONID=8A3F1C...
 
-{"username":"tom","password":"123456"}
+username=admin&password=123456
 ```
 
-**各部分说明：**
-- **请求行**：`POST`（方法）+ `/api/login`（路径）+ `HTTP/1.1`（版本）
-- **请求头**：键值对，描述请求元信息
-- **空行**：`\r\n` 分隔头和体
-- **请求体**：POST/PUT 等携带的数据（GET 一般无体）
+请求行回答三件事：**干什么**（方法）、**找谁**（路径，不含协议和域名）、**按什么规矩**（版本）。
 
-### 2. HTTP 请求方法
+### 2. 方法语义
 
-| 方法 | 语义 | 幂等 | 安全 | 有请求体 | 典型用途 |
-|------|------|------|------|----------|----------|
-| **GET** | 获取资源 | ✅ | ✅ | ❌ | 查询、列表、详情 |
-| **POST** | 创建资源 | ❌ | ❌ | ✅ | 新增、提交表单 |
-| **PUT** | 完整更新资源 | ✅ | ❌ | ✅ | 覆盖更新 |
-| **PATCH** | 部分更新资源 | ❌ | ❌ | ✅ | 局部更新 |
-| **DELETE** | 删除资源 | ✅ | ❌ | ❌ | 删除 |
-| **HEAD** | 只返回响应头 | ✅ | ✅ | ❌ | 检查资源是否存在 |
-| **OPTIONS** | 查询支持的方法 | ✅ | ✅ | ❌ | CORS 预检 |
-| **TRACE** | 回显请求 | ✅ | ✅ | ❌ | 调试（少用） |
-| **CONNECT** | 建立隧道 | ❌ | ❌ | ❌ | HTTPS 代理 |
+| 方法 | 语义 | 幂等 | 安全 | 有体 | 典型用途 |
+|---|---|---|---|---|---|
+| `GET` | 获取资源 | ✅ | ✅ | 无 | 查询、列表、详情、页面跳转 |
+| `POST` | 创建／提交 | ❌ | ❌ | 有 | 新增、表单登录、上传 |
+| `PUT` | 全量替换 | ✅ | ❌ | 有 | 覆盖更新 |
+| `PATCH` | 局部更新 | ❌ | ❌ | 有 | 改一个字段 |
+| `DELETE` | 删除 | ✅ | ❌ | 可无 | 删除 |
+| `HEAD`／`OPTIONS` | 只取响应头／查询支持的方法 | ✅ | ✅ | 无 | 探活、CORS 预检 |
 
-**幂等（Idempotent）：** 执行一次和执行多次效果相同。
-**安全（Safe）：** 不改变服务器状态。
+- **幂等**：执行一次和 N 次，服务器状态一样（`GET/PUT/DELETE` 是，`POST` 不是）。
+- **安全**：不改变服务器状态（只有 `GET/HEAD/OPTIONS` 是）。
 
-**GET vs POST 详解：**
+**GET 与 POST 的真实差别**（流传的"POST 更安全""GET 只有 2KB"都要打折看）：
 
 | 维度 | GET | POST |
-|------|-----|------|
-| 参数位置 | URL 查询字符串 | 请求体 |
-| 参数长度 | 受 URL 长度限制（约 2KB-8KB） | 无限制（服务器配置） |
-| 参数可见性 | URL 中可见 | 请求体中，不可见 |
-| 缓存 | 可缓存 | 默认不缓存 |
-| 书签 | 可收藏 | 不可 |
-| 历史记录 | 保留在浏览器历史 | 不保留 |
-| 编码 | 只能 URL 编码 | 支持多种（表单、JSON、二进制） |
-| 安全性 | 低（参数暴露） | 略高（但仍需 HTTPS） |
+|---|---|---|
+| 参数位置 | URL 查询串 | 请求体 |
+| 被缓存／收藏／进历史 | 会 | 不会（刷新还会提示重复提交） |
+| 长度限制 | 浏览器与服务器 URL 上限（Tomcat `maxHttpHeaderSize` 默认 8KB） | 受 `maxPostSize`（Tomcat 默认 2MB）约束 |
+| 编码方式 | 只能 URL 编码 | 表单／JSON／二进制都行 |
 | 幂等 | ✅ | ❌ |
-| 典型用途 | 查询 | 提交 |
+| 安全性 | URL 会进日志、Referer、历史记录 | 体不进日志，但**明文一样被抓包**，安全靠 HTTPS |
 
-> ⚠️ **常见误区**：
-> - GET 不是"只能查询"，POST 也不是"只能提交"，只是语义约定。
-> - GET 也可以有请求体，但规范不推荐，很多服务器/代理会丢弃。
-> - POST 不是"安全的"，明文传输同样会泄露，必须 HTTPS。
+### 3. URL 的每一段都有用
 
-### 3. 请求 URL 组成
-
-```
-https://api.example.com:443/api/users/123?name=tom&age=20#section
-
-协议   主机名          端口  路径         查询字符串    片段
+```text
+http://localhost:8080/my-web-app/hello?name=tom#top
+└┬─┘   └───┬───┘ └─┬─┘ └────┬────┘ └─┬─┘ └────┬────┘ └┬┘
+协议     主机     端口  contextPath  servletPath 查询串  片段
 ```
 
-| 部分 | 说明 |
-|------|------|
-| 协议 | http / https |
-| 主机名 | 域名或 IP |
-| 端口 | 默认 80（HTTP）/ 443（HTTPS） |
-| 路径 | 资源路径 `/api/users/123` |
-| 查询字符串 | `?key1=value1&key2=value2` |
-| 片段 | `#section`，仅客户端使用，不发送到服务器 |
+`#top` 这个片段**不会发给服务器**，只给浏览器自己用——别指望后端读到锚点。
 
-**URL 编码：** 特殊字符需转义，如空格 → `%20`，中文 → UTF-8 编码。
-
-```
-原：https://example.com/search?q=你好 世界
-编：https://example.com/search?q=%E4%BD%A0%E5%A5%BD%20%E4%B8%96%E7%95%8C
-```
+URL 编码：空格 → `%20`，中文按 UTF-8 编成 `%E4%BD%A0` 这类字节序列；`application/x-www-form-urlencoded` 里空格常写成 `+`。
 
 ### 4. 常见请求头
 
-| Header | 说明 | 示例 |
-|--------|------|------|
-| `Host` | 目标主机（HTTP/1.1 必需） | `example.com` |
-| `User-Agent` | 客户端标识 | `Mozilla/5.0 ...` |
-| `Accept` | 可接受的响应类型 | `application/json` |
-| `Accept-Language` | 期望语言 | `zh-CN,zh;q=0.9` |
-| `Accept-Encoding` | 期望压缩方式 | `gzip, deflate, br` |
-| `Content-Type` | 请求体格式 | `application/json` |
-| `Content-Length` | 请求体字节长度 | `45` |
-| `Cookie` | 携带的 Cookie | `JSESSIONID=xxx` |
-| `Authorization` | 认证信息 | `Bearer token` |
-| `Referer` | 来源页面 | `https://google.com` |
-| `Origin` | 跨域来源 | `https://example.com` |
-| `If-Modified-Since` | 缓存校验 | 日期 |
-| `X-Requested-With` | AJAX 标识 | `XMLHttpRequest` |
+| Header | 作用 | 你会在哪踩到 |
+|---|---|---|
+| `Host` | 目标主机（HTTP/1.1 必需） | 虚拟主机、Nginx 分流靠它 |
+| `Content-Type` | 请求体是什么格式 | 后端收不到参数的头号元凶 |
+| `Content-Length` | 体有多少字节 | 服务器靠它决定读多少 |
+| `Cookie` | 回传的 Cookie | 登录状态丢失先看它 |
+| `Accept` | 能接受什么响应类型 | 返回 406 就是它不匹配 |
+| `Authorization` | 认证凭据（`Bearer <token>`） | JWT 放这里，不放 URL |
+| `Origin` | 跨域请求的来源 | CORS 校验的输入 |
+| `Referer` | 从哪个页面跳来的 | 防盗链、埋点 |
+| `If-None-Match`／`If-Modified-Since` | 协商缓存校验 | 304 的来源 |
 
-**常见 Content-Type：**
+### 5. Content-Type 的取值
 
-| 值 | 说明 |
-|----|------|
-| `application/x-www-form-urlencoded` | 表单默认，`a=1&b=2` |
-| `multipart/form-data` | 文件上传 |
-| `application/json` | JSON（现代 API 主流） |
+| 值 | 含义 |
+|---|---|
+| `application/x-www-form-urlencoded` | 表单默认，体是 `a=1&b=2` |
+| `multipart/form-data` | 文件上传（每段有 boundary 分隔） |
+| `application/json` | 现代 API 主流 |
 | `text/plain` | 纯文本 |
-| `application/xml` | XML |
-| `application/octet-stream` | 二进制流 |
+| `application/octet-stream` | 二进制流（下载） |
 
----
+> **💡 深挖：Content-Type 和 charset 到底各管什么**
+>
+> **Content-Type 决定"谁能解析这个体"**。Servlet 里这条规则是硬编码的：只有 `application/x-www-form-urlencoded`（以及 `@MultipartConfig` 下的 `multipart/form-data`）的请求体，才会被 `getParameter()` 解析成参数。你发 `application/json` 却调 `req.getParameter("username")`，拿到的永远是 `null`——不是参数名错，而是体根本没被解析，必须改用 `req.getReader()` 自己读再反序列化。
+>
+> **charset 参数决定"用哪个字符集解码这段字节"**，它有两个作用域：
+> - 请求体解码：`req.setCharacterEncoding("UTF-8")`。Servlet 规范默认 **ISO-8859-1**，所以 POST 里的中文不设就一定乱码；而且必须在**第一次** `getParameter()` 之前调用，参数一旦解析就被缓存，之后再设无效。
+> - 响应体编码：`resp.setContentType("text/html;charset=UTF-8")` 会**顺带**设好 characterEncoding，一句就够；反过来只调 `setCharacterEncoding()` 不会补上 Content-Type。
+>
+> 两个冷知识：`application/json` 按 RFC 8259 只能是 UTF-8，写 `;charset=UTF-8` 多余但无害；`text/html` 没声明 charset 时浏览器会看 `<meta charset>` 甚至猜，猜错就是经典乱码。
+
+### 6. 一个上传请求的报文长什么样
+
+普通表单是 `a=1&b=2` 一行搞定，文件上传必须换成 `multipart/form-data`，因为要在一份体里塞多个部分：
+
+```http
+POST /my-web-app/upload HTTP/1.1
+Host: localhost:8080
+Content-Type: multipart/form-data; boundary=----X9f2L
+Content-Length: 41235
+
+------X9f2L
+Content-Disposition: form-data; name="username"
+
+tom
+------X9f2L
+Content-Disposition: form-data; name="avatar"; filename="a.png"
+Content-Type: image/png
+
+<二进制字节>
+------X9f2L--
+```
+
+`boundary` 是分隔符，由浏览器随机生成，写在 `Content-Type` 里。这就是为什么后端处理上传必须加 `@MultipartConfig`——容器要先按 boundary 切段，才能提供 `req.getPart("avatar")`。
+
+### 7. 一个实验：同一份数据，GET 与 POST 的差别
+
+```bash
+# 同样两个参数，只是方法不同
+curl -v -G http://localhost:8080/my-web-app/login --data-urlencode "username=张三" -d "password=123"
+curl -v -X POST http://localhost:8080/my-web-app/login -d "username=张三&password=123"
+```
+
+观察：GET 把参数塞进 URL（`?username=%E5%BC%A0%E4%B8%89&password=123`），请求体为空；POST 的 URL 干干净净，参数在体里。这也解释了为什么 GET 请求能被"复制链接"分享，而 POST 不能。
 
 ## 三、HTTP 响应
 
-### 1. 响应报文结构
-
-```
-状态行：协议版本 状态码 状态描述\r\n
-响应头：Header1: value1\r\n
-        \r\n
-响应体：数据
-```
-
-**完整示例：**
 ```http
 HTTP/1.1 200 OK
-Content-Type: application/json; charset=UTF-8
-Content-Length: 68
+Content-Type: text/html;charset=UTF-8
+Content-Length: 132
 Date: Mon, 11 Sep 2024 08:00:00 GMT
-Server: nginx/1.24.0
-Set-Cookie: JSESSIONID=XYZ789; Path=/; HttpOnly
+Set-Cookie: JSESSIONID=8A3F1C9D; Path=/my-web-app; HttpOnly
 Cache-Control: no-cache
 
-{"code":200,"msg":"success","data":{"id":1,"name":"张三"}}
+<html><body><h1>Hello, Servlet!</h1></body></html>
 ```
 
-### 2. HTTP 状态码
+状态行 = 协议版本 + 状态码 + 原因短语。原因短语只是给人看的，代码里判断永远用数字。
 
-**分类：**
+### 1. 状态码
 
-| 范围 | 类别 | 含义 |
-|------|------|------|
-| 1xx | 信息提示 | 请求已接收，继续处理 |
-| 2xx | 成功 | 请求成功处理 |
-| 3xx | 重定向 | 需要进一步操作 |
-| 4xx | 客户端错误 | 请求有问题 |
-| 5xx | 服务器错误 | 服务器处理失败 |
+口诀：**2 成、3 转、4 客错、5 服错**。
 
-**常见状态码详解：**
+| 码 | 含义 | 典型场景 |
+|---|---|---|
+| 200／201／204 | 成功／已创建／成功无体 | 查询／POST 新增／DELETE |
+| 206 | 部分内容 | 断点续传、视频拖动 |
+| 301 | 永久重定向 | 域名迁移（会被浏览器长期缓存） |
+| 302 | 临时重定向 | 登录成功跳首页 |
+| 303 | 用 GET 访问新地址 | PRG 模式 |
+| 304 | 未修改，用本地缓存 | 协商缓存命中（不算重定向） |
+| 307／308 | 临时／永久重定向，**保持原方法** | 需要 POST 不被改成 GET 时 |
+| 400／401／403／404 | 请求有错／未认证／无权限／找不到 | 参数校验失败／没登录／登录了没权／路径错 |
+| 405／406／415／429 | 方法不允许／不接受该响应格式／不支持的请求体类型／限流 | GET 打了只支持 POST 的接口／`Accept` 不匹配／忘写 JSON 头／触发限流 |
+| 500／502／503／504 | 代码异常／网关连不上后端／服务不可用／网关等后端超时 | 空指针／Nginx 后端没起／维护／后端慢 |
 
-**1xx（信息）**
-| 码 | 说明 |
-|----|------|
-| 100 Continue | 服务器已收到请求头，客户端可继续发送体 |
-| 101 Switching Protocols | 切换协议（如 WebSocket） |
+三组易混：**401 是"你是谁"（未认证），403 是"你不配"（无权限）；502 是连不上，504 是连上了没等到；301 永久，302 临时。**
 
-**2xx（成功）**
-| 码 | 说明 | 典型场景 |
-|----|------|----------|
-| 200 OK | 请求成功 | GET 查询 |
-| 201 Created | 资源已创建 | POST 新增 |
-| 202 Accepted | 已接受，异步处理 | 提交任务 |
-| 204 No Content | 成功但无响应体 | DELETE 删除 |
-| 206 Partial Content | 部分内容 | 断点续传 |
+> **💡 深挖：301／302／307 与浏览器缓存（以及 PRG）**
+>
+> 区别只在两点：**是不是永久**、**要不要保留原方法**。
+> - `301`／`308` 是永久，浏览器会把这条映射**写进磁盘缓存**，之后可能连请求都不发；一旦发错，用户清缓存之前一直错，所以灰度迁移先用 302／307。
+> - `302` 在历史上被浏览器"擅自"把 POST 改成 GET（这本来该是 `303` 的语义），于是新增了 `307`：**明确禁止改方法**。`308` = 301 + 保持方法。
+>
+> `304` 不是重定向，是**协商缓存**：浏览器带 `If-None-Match: "abc123"`（对应 `ETag`，强校验）或 `If-Modified-Since`（对应 `Last-Modified`，弱校验、精确到秒），服务器说"没变"就回 304 + 空体，浏览器用本地副本。所以 304 省流量但省不掉那次 RTT。
+>
+> **PRG（Post-Redirect-Get）**：表单 POST 处理成功后 `sendRedirect` 到结果页，地址栏变 GET，用户刷新不会重复下单。Servlet 里 `resp.sendRedirect()` 默认发的就是 302。
 
-**3xx（重定向）**
-| 码 | 说明 | 典型场景 |
-|----|------|----------|
-| 301 Moved Permanently | 永久重定向 | 域名迁移，浏览器缓存 |
-| 302 Found | 临时重定向 | 登录跳转 |
-| 303 See Other | 用 GET 访问新地址 | PRG 模式 |
-| 304 Not Modified | 资源未修改，用缓存 | 缓存优化 |
-| 307 Temporary Redirect | 临时重定向（保持方法） | 类似 302 但保留方法 |
-| 308 Permanent Redirect | 永久重定向（保持方法） | 类似 301 但保留方法 |
+### 2. 常用响应头
 
-> 💡 **301 vs 302**：301 永久（浏览器会缓存，慎用），302 临时。
-> 💡 **302 vs 307**：302 可能把 POST 改为 GET，307 保持原方法。
+| Header | 作用 |
+|---|---|
+| `Content-Type` | 响应体类型 + 编码（决定浏览器渲染还是下载） |
+| `Content-Length`／`Transfer-Encoding: chunked` | 体长度，或分块传输 |
+| `Set-Cookie` | 下发 Cookie（可多条） |
+| `Cache-Control` | `no-store` 完全不存、`no-cache` 存但每次校验、`max-age=3600` 直接可用 1 小时 |
+| `ETag`／`Last-Modified` | 协商缓存标识 |
+| `Location` | 配合 3xx 指明跳转目标 |
+| `Access-Control-Allow-*` | CORS 放行策略 |
 
-**4xx（客户端错误）**
-| 码 | 说明 | 典型场景 |
-|----|------|----------|
-| 400 Bad Request | 请求语法错误 | 参数格式错误 |
-| 401 Unauthorized | 未认证 | 未登录 |
-| 403 Forbidden | 无权限 | 登录了但无权访问 |
-| 404 Not Found | 资源不存在 | URL 错误 |
-| 405 Method Not Allowed | 方法不允许 | 用 GET 访问只支持 POST 的接口 |
-| 406 Not Acceptable | 无法生成客户端接受的内容 | Accept 不匹配 |
-| 408 Request Timeout | 请求超时 | 客户端太慢 |
-| 409 Conflict | 冲突 | 用户名重复 |
-| 410 Gone | 资源已永久删除 | 已下架 |
-| 413 Payload Too Large | 请求体过大 | 上传文件超限 |
-| 415 Unsupported Media Type | 不支持的 Content-Type | 未用 JSON |
-| 429 Too Many Requests | 请求过多 | 限流 |
+### 3. 缓存分两层，别混着答
 
-**5xx（服务器错误）**
-| 码 | 说明 | 典型场景 |
-|----|------|----------|
-| 500 Internal Server Error | 服务器内部错误 | 代码异常 |
-| 501 Not Implemented | 未实现 | 不支持的方法 |
-| 502 Bad Gateway | 网关错误 | Nginx 后端挂了 |
-| 503 Service Unavailable | 服务不可用 | 维护、过载 |
-| 504 Gateway Timeout | 网关超时 | 后端响应慢 |
+浏览器拿到响应后要不要存、下次要不要问服务器，由两套机制决定：
 
-> 💡 **401 vs 403**：401 是"你是谁"（未认证），403 是"你不配"（无权限）。
-> 💡 **502 vs 504**：502 是后端连接失败，504 是后端连接成功但响应超时。
-
-### 3. 常见响应头
-
-| Header | 说明 |
-|--------|------|
-| `Content-Type` | 响应体类型 |
-| `Content-Length` | 响应体长度 |
-| `Content-Encoding` | 压缩方式（gzip） |
-| `Set-Cookie` | 服务器设置 Cookie |
-| `Cache-Control` | 缓存策略 |
-| `Expires` | 过期时间 |
-| `ETag` | 资源版本标识 |
-| `Last-Modified` | 最后修改时间 |
-| `Location` | 重定向目标 |
-| `Access-Control-Allow-Origin` | CORS 允许来源 |
-| `Server` | 服务器软件 |
-| `Date` | 响应时间 |
-
-**缓存相关头：**
-```http
-Cache-Control: max-age=3600, public
-ETag: "abc123"
-Last-Modified: Mon, 11 Sep 2024 08:00:00 GMT
+```text
+第一次请求 ─▶ 200 + Cache-Control: max-age=3600 + ETag: "v1"
+                       │
+第二次请求（1 小时内）─▶ 直接用本地副本，请求都不发        ← 强制缓存命中
+第二次请求（超过 1 小时）─▶ 带 If-None-Match: "v1" 去问
+                       ├─ 没变 → 304 + 空体（省流量）      ← 协商缓存命中
+                       └─ 变了 → 200 + 新内容 + 新 ETag
 ```
 
-**CORS 相关头：**
-```http
-Access-Control-Allow-Origin: https://example.com
-Access-Control-Allow-Methods: GET, POST, PUT, DELETE
-Access-Control-Allow-Headers: Content-Type, Authorization
-Access-Control-Allow-Credentials: true
-```
+| 机制 | 靠什么头 | 谁来判断 | 结果 |
+|---|---|---|---|
+| 强制缓存（本地缓存） | `Cache-Control: max-age`／`Expires` | 浏览器自己算时间 | 命中时**根本不发请求** |
+| 协商缓存 | `ETag` + `If-None-Match`／`Last-Modified` + `If-Modified-Since` | 服务器对比 | 没变回 304，变了回 200 |
 
----
+实践要点：HTML 用 `no-cache`（每次都校验，保证拿到新版本的资源引用）；带哈希名的静态资源（`app.8f2a1c.js`）用 `max-age=31536000, immutable`（一年，反正内容变了文件名就变了）。这是"前端工程化缓存策略"的全部原理。
+
+### 4. 内容协商、压缩与断点续传
+
+| 请求头 | 响应头 | 作用 |
+|---|---|---|
+| `Accept: application/json` | `Content-Type` | 客户端要什么格式，服务器给什么（给不了可回 406） |
+| `Accept-Encoding: gzip, br` | `Content-Encoding: gzip` | 压缩响应体，文本类通常能压到 1/3 |
+| `Accept-Language: zh-CN` | `Content-Language` | 多语言站点 |
+| `Range: bytes=0-1023` | `206 Partial Content` + `Content-Range` | 断点续传、视频拖动进度条 |
+
+Tomcat 默认开启 gzip（`server.xml` 的 `compression="on"` 需配置，`compressionMinSize` 默认 2048 字节），所以小响应压了反而更大，不必强开。
 
 ## 四、Cookie 与 Session
 
-### 1. 为什么需要 Cookie/Session
+### 1. Cookie
 
-HTTP 是**无状态**协议，服务器默认不记得你是谁。为了在多次请求间保持状态（如登录），引入了 Cookie 和 Session。
+服务器用 `Set-Cookie` 下发，浏览器存下来，之后**每个**匹配的请求自动在 `Cookie` 头里带上。
 
-### 2. Cookie
-
-**定义：** 服务器通过 `Set-Cookie` 响应头下发给客户端的一小段文本，浏览器保存后，每次请求自动在 `Cookie` 请求头中携带。
-
-**工作流程：**
-```
-1. 客户端请求登录
-2. 服务器验证通过，响应 Set-Cookie: JSESSIONID=abc123; Path=/; HttpOnly
-3. 浏览器保存 Cookie
-4. 后续请求自动携带 Cookie: JSESSIONID=abc123
-5. 服务器根据 Cookie 识别用户
-```
-
-**Cookie 属性：**
-
-| 属性 | 说明 |
-|------|------|
-| `name=value` | 键值对 |
-| `Domain` | 作用域名 |
-| `Path` | 作用路径 |
-| `Expires` / `Max-Age` | 过期时间 |
-| `HttpOnly` | 禁止 JS 访问（防 XSS） |
-| `Secure` | 仅 HTTPS 传输 |
-| `SameSite` | 跨站策略（Strict/Lax/None，防 CSRF） |
-
-**示例：**
 ```http
-Set-Cookie: username=tom; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Lax
+Set-Cookie: username=tom; Max-Age=604800; Path=/; HttpOnly; SameSite=Lax
 ```
 
-**优点：**
-- 客户端存储，服务器无压力
-- 可长期保存（设置 Max-Age）
+| 属性 | 真实行为 |
+|---|---|
+| `Domain` | 缺省 = 只回传给**当前主机名**（`localhost` 就是 `localhost`，不含子域）。显式设置必须是当前域的后缀，写 `example.com` 才会连带子域；`localhost` 这种无点主机名基本设不了 Domain |
+| `Path` | **前缀匹配**，不是目录匹配：`Path=/my-web-app` 对 `/my-web-app/hello` 生效，对 `/other` 不生效。路径不匹配，浏览器就不发这个 Cookie |
+| `Max-Age`／`Expires` | 不设 = 会话 Cookie，关浏览器即失；设了才是持久 Cookie（落盘） |
+| `HttpOnly` | 禁止 `document.cookie` 读取，挡 XSS；但**挡不住**抓包和 CSRF |
+| `Secure` | 只在 HTTPS 下发送（`localhost` 被视为安全上下文，本机 http 也能收到） |
+| `SameSite` | `Strict` 跨站完全不发；`Lax`（Chrome 默认）仅顶层 GET 导航发送；`None` 全发但必须同时有 `Secure` |
 
-**缺点：**
-- 大小限制（约 4KB）
-- 数量限制（每域名 20-50 个）
-- 明文存储，不安全
-- 每次请求都携带，浪费带宽
-- 用户可禁用
+Cookie 的天然缺陷：单个约 4KB、每域名几十个上限、明文存客户端、每次请求都白送带宽。
 
-### 3. Session
+### 2. Session
 
-**定义：** 服务器端为每个用户创建的会话对象，数据存服务器内存，通过 Cookie 中的 `JSESSIONID` 识别。
+数据在服务器内存，客户端只握一个 `JSESSIONID`。
 
-**工作流程：**
-```
-1. 客户端首次访问，服务器创建 Session，生成唯一 JSESSIONID
-2. 响应 Set-Cookie: JSESSIONID=abc123
-3. 浏览器保存 Cookie
-4. 后续请求携带 Cookie，服务器根据 JSESSIONID 找到 Session
-5. Session 中保存用户状态（如 loginUser）
-6. 超时或注销后 Session 销毁
+```text
+首次请求 → 容器 new HttpSession，生成 JSESSIONID
+         → Set-Cookie: JSESSIONID=xxx; Path=/my-web-app; HttpOnly
+后续请求 → 浏览器自动带 Cookie
+         → 容器用 JSESSIONID 在内存 Map 里找回那个 HttpSession
 ```
 
-**Session 生命周期：**
-- 创建：首次 `getSession()` 时
-- 存活：默认 30 分钟（可配置），每次请求刷新超时时间
-- 销毁：`invalidate()`、超时、服务器重启（非持久化）
+- **创建时机**：第一次 `req.getSession()`（只写 `getSession(false)` 不会创建）。
+- **存活**：默认 30 分钟滑动过期，每次请求刷新计时（`web.xml` 的 `<session-timeout>` 可改）。
+- **销毁**：`session.invalidate()`、超时、应用重部署或重启（默认不持久化，Tomcat 重启即丢）。
 
-**优点：**
-- 数据在服务器，安全
-- 无大小限制（受内存）
-- 可存复杂对象
+| 对比 | Cookie | Session |
+|---|---|---|
+| 存储位置 | 客户端浏览器 | 服务器内存 |
+| 安全性 | 可读可改，必须验签／加密 | 客户端只拿到一个 ID |
+| 容量 | ≤ 4KB | 受堆内存限制 |
+| 生命周期 | 可长期 | 会话级，默认 30 分钟 |
+| 服务器压力 | 无 | 有，且集群不共享 |
 
-**缺点：**
-- 服务器内存压力
-- 分布式环境需 Session 共享（Redis）
-- 依赖 Cookie（禁用则需 URL 重写）
+**分布式部署四条路**：会话粘滞（Nginx `ip_hash`，一台挂了就丢）→ 会话复制（Tomcat 集群广播，应用一多就废）→ **集中存储（Redis + Spring Session，主流）** → 干脆无状态（JWT）。本机单机开发不用管，面试必问。
 
-### 4. Cookie vs Session 对比
+**四个安全问题**：XSS 偷 Cookie（`HttpOnly` + 输出转义）、CSRF 伪造请求（`SameSite` + CSRF Token）、会话固定（登录成功后 `req.changeSessionId()`）、会话劫持（HTTPS + 定期换 ID）。
 
-| 特性 | Cookie | Session |
-|------|--------|---------|
-| 存储位置 | 客户端 | 服务器 |
-| 安全性 | 低 | 高 |
-| 容量 | ≤4KB | 受内存限制 |
-| 生命周期 | 可长期 | 会话级/超时 |
-| 服务器压力 | 无 | 有 |
-| 跨域 | 受限 | 依赖 Cookie |
-| 分布式 | 天然支持 | 需共享（Redis） |
-| 适用 | 偏好、记住我 | 登录状态 |
+### 3. 在 Tomcat 里配 Session
 
-### 5. 分布式 Session 方案
+超时可以在两处改：部署描述符和应用启动参数，前者优先。
 
-**问题：** 多台服务器，Session 不共享，用户请求到不同服务器会掉登录。
-
-**方案：**
-1. **Session 粘滞**：Nginx ip_hash，同一 IP 固定到一台（不推荐）
-2. **Session 复制**：Tomcat 集群间同步（性能差）
-3. **Session 集中存储**：Redis 存 Session（推荐）
-4. **JWT**：无状态 Token，服务器不存 Session（现代主流）
-
-### 6. Cookie 与 Session 的安全问题
-
-| 问题 | 说明 | 防护 |
-|------|------|------|
-| XSS | 窃取 Cookie | HttpOnly、输入转义 |
-| CSRF | 伪造请求 | SameSite、CSRF Token |
-| 会话固定 | 攻击者预设 Session ID | 登录后更换 Session ID |
-| 会话劫持 | 窃取 Session ID | HTTPS、定期更换 |
-
----
-
-## 五、RESTful API
-
-### 1. 什么是 REST
-
-REST（Representational State Transfer，表现层状态转移）是一种**架构风格**，由 Roy Fielding 在 2000 年博士论文中提出。符合 REST 原则的 API 称为 RESTful API。
-
-**核心原则：**
-
-| 原则 | 说明 |
-|------|------|
-| 资源（Resource） | 一切皆资源，用 URI 标识 |
-| 表现层（Representation） | 资源的表示（JSON/XML/HTML） |
-| 状态转移 | 通过 HTTP 方法操作资源 |
-| 无状态（Stateless） | 每个请求包含全部信息 |
-| 统一接口 | 统一的 URL 和方法语义 |
-| 分层系统 | 客户端不关心是否直连服务器 |
-
-### 2. RESTful API 设计规范
-
-**URL 设计：**
-```
-✅ 正确：
-GET    /users              # 用户列表
-POST   /users              # 创建用户
-GET    /users/1            # 用户详情
-PUT    /users/1            # 完整更新
-PATCH  /users/1            # 部分更新
-DELETE /users/1            # 删除
-GET    /users/1/articles   # 用户的文章列表
-
-❌ 错误：
-GET    /getUsers           # 动词
-POST   /createUser         # 动词
-GET    /user/list          # 动词
-GET    /users/delete/1     # 动词
-GET    /get_user_by_id     # 下划线+动词
+```xml
+<!-- WEB-INF/web.xml -->
+<session-config>
+  <session-timeout>30</session-timeout>   <!-- 单位：分钟 -->
+  <cookie-config>
+    <http-only>true</http-only>
+    <secure>false</secure>                <!-- 生产环境应 true -->
+  </cookie-config>
+</session-config>
 ```
 
-**规范要点：**
-- 用**名词**（复数）表示资源，不用动词
-- 用 HTTP 方法表示操作
-- 用**路径变量**表示资源 ID
-- 用小写字母，多个单词用 `-`（短横线）或 `/`（层级）
-- 避免深层嵌套（一般不超过 2 层）
-
-**状态码使用：**
-```
-GET    /users          → 200 OK
-POST   /users          → 201 Created
-GET    /users/1        → 200 / 404
-PUT    /users/1        → 200 / 204
-DELETE /users/1        → 204 No Content
-参数错误               → 400 Bad Request
-未登录                 → 401 Unauthorized
-无权限                 → 403 Forbidden
+```java
+session.setMaxInactiveInterval(3600);      // 单位：秒，只影响当前会话
+session.invalidate();                      // 立即销毁，退出登录用
+req.changeSessionId();                     // 登录成功后换 ID，防会话固定
 ```
 
-**版本控制：**
-```
-方式一：URL 版本
-https://api.example.com/v1/users
-https://api.example.com/v2/users
+默认不持久化：Tomcat 重启即失。想让会话在重启后保留，要在 `conf/context.xml` 里换成 `PersistentManager`——单机调试够用，分布式一律走 Redis。
 
-方式二：Header 版本
-Accept: application/vnd.example.v1+json
+### 4. 手写一遍：Session 版登录与校验
 
-方式三：参数版本
-https://api.example.com/users?version=1
-```
+```java
+@WebServlet("/login")
+public class LoginServlet extends HttpServlet {
 
-**过滤、排序、分页：**
-```
-GET /users?status=1&role=admin         # 过滤
-GET /users?sort=age,desc               # 排序
-GET /users?page=1&size=10              # 分页
-GET /users?fields=id,name,email        # 字段选择
-```
-
-### 3. RESTful 示例对比
-
-**非 RESTful（传统）：**
-```
-GET  /getUserList
-POST /addUser
-POST /updateUser
-POST /deleteUser?id=1
-```
-
-**RESTful：**
-```
-GET    /users
-POST   /users
-PUT    /users/1
-DELETE /users/1
-```
-
----
-
-## 六、JSON 数据格式
-
-### 1. 什么是 JSON
-
-JSON（JavaScript Object Notation）是一种**轻量级数据交换格式**，易于人阅读、机器解析。现代 API 几乎都采用 JSON。
-
-**特点：**
-- 纯文本，跨语言
-- 结构清晰
-- 体积小
-- 解析快
-
-### 2. JSON 语法
-
-**数据类型：**
-
-| 类型 | 示例 |
-|------|------|
-| 字符串 | `"hello"`（**必须双引号**） |
-| 数字 | `123`、`3.14`、`-10`、`1e5` |
-| 布尔 | `true`、`false` |
-| null | `null` |
-| 对象 | `{"key": value}` |
-| 数组 | `[value1, value2]` |
-
-**基本规则：**
-- 键必须用**双引号**
-- 值可以是上述任意类型
-- 键值对用 `:` 分隔，多个用 `,`
-- 最后一个成员后**不能有逗号**
-- 不支持注释
-- 不支持函数、undefined
-
-### 3. JSON 示例
-
-**简单对象：**
-```json
-{
-  "id": 1,
-  "name": "张三",
-  "age": 25,
-  "isActive": true,
-  "email": null
+    @Override
+    protected void doPost(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        req.setCharacterEncoding("UTF-8");
+        if ("admin".equals(req.getParameter("username"))
+                && "123456".equals(req.getParameter("password"))) {
+            req.changeSessionId();                                  // 防会话固定
+            req.getSession().setAttribute("user", "admin");
+            resp.sendRedirect(req.getContextPath() + "/home");      // 302 + PRG
+        } else {
+            resp.sendError(401);                                    // 认证失败用 401
+        }
+    }
 }
 ```
 
-**嵌套对象：**
-```json
-{
-  "id": 1,
-  "name": "张三",
-  "address": {
-    "province": "北京",
-    "city": "北京",
-    "district": "朝阳区"
-  }
+```java
+// 校验放哪儿？先用最土的办法：每个需要登录的 Servlet 开头查一下
+Object user = req.getSession(false) == null ? null : req.getSession().getAttribute("user");
+if (user == null) {
+    resp.sendRedirect(req.getContextPath() + "/login.html");
+    return;                                     // 必须 return，否则继续写响应会报已提交
 }
 ```
 
-**数组：**
-```json
-{
-  "roles": ["admin", "user"],
-  "scores": [90, 85, 88]
-}
+这种"每个 Servlet 复制一段"的写法就是 Day3 要解决的对象：改成 Filter，一次配置全局生效。
+
+## 五、跨域与 CORS
+
+**同源** = 协议 + 域名 + 端口三者全同，任一不同即为跨域。浏览器拦的是"读响应"，**请求本身可能已经发出去了**——写操作可能已生效，这是最坑的地方。
+
+```text
+页面在 http://localhost:5173（Vite 开发服务器）
+请求 http://localhost:8080/my-web-app/hello  → 跨域（端口不同）
 ```
 
-**对象数组：**
-```json
-{
-  "code": 200,
-  "msg": "success",
-  "data": [
-    {"id": 1, "name": "张三"},
-    {"id": 2, "name": "李四"}
-  ]
-}
+三条解法：① 服务端加 CORS 响应头；② Nginx／开发服务器反向代理，让浏览器眼中变成同源；③ 前后端部署到同一域名（生产最常见）。
+
+```java
+// 在 Servlet 里手写 CORS（统一放在 Filter 里更合适，Day3 讲）
+resp.setHeader("Access-Control-Allow-Origin", "http://localhost:5173");
+resp.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+resp.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+resp.setHeader("Access-Control-Allow-Credentials", "true");
 ```
 
-**分页响应：**
-```json
-{
-  "code": 200,
-  "msg": "success",
-  "data": {
-    "list": [
-      {"id": 1, "name": "张三"},
-      {"id": 2, "name": "李四"}
-    ],
-    "total": 100,
-    "pageNum": 1,
-    "pageSize": 10,
-    "pages": 10
-  }
-}
+> **💡 深挖：一次 CORS 预检请求到底发了什么**
+>
+> 浏览器把请求分两类：**简单请求**（方法属于 GET/HEAD/POST，且只带安全头，且 Content-Type 属于 `x-www-form-urlencoded`／`multipart/form-data`／`text/plain`）直接发，只校验响应头；其余都是**非简单请求**（`PUT`/`DELETE`、带 `Authorization`、`Content-Type: application/json`——也就是说前端用 JSON 调后端接口，几乎必然触发预检）。
+>
+> 非简单请求会先发一次 `OPTIONS`：
+>
+> ```http
+> OPTIONS /my-web-app/users/1 HTTP/1.1
+> Origin: http://localhost:5173
+> Access-Control-Request-Method: PUT
+> Access-Control-Request-Headers: content-type, authorization
+> ```
+>
+> 注意它**不带 Cookie、不带业务体**，只问"我能不能这么发"。服务器要回 2xx（通常 204）+ 三个头：`Access-Control-Allow-Origin`（带凭证时必须是具体来源，不能写 `*`）、`Access-Control-Allow-Methods`、`Access-Control-Allow-Headers`，再加 `Access-Control-Max-Age: 600` 缓存这次结论（Chrome 上限 2 小时），免得每个请求都预检一遍。
+>
+> 三个高频坑：① 后端鉴权拦截器没放行 `OPTIONS`，直接 401／302，浏览器却报 CORS 错——**真因在鉴权，不在 CORS**；② `Allow-Credentials: true` 配 `Allow-Origin: *` 是无效组合；③ 跨站带 Cookie 还要求 Cookie 自身是 `SameSite=None; Secure`，否则浏览器根本不带。
+
+## 六、RESTful API 设计
+
+REST（Representational State Transfer）是一种**架构风格**，不是协议也不是框架。核心一句：**URL 表示资源（名词），HTTP 方法表示动作（动词），状态码表示结果**。
+
+```text
+✅  GET /users           列表          POST   /users           创建（201）
+    GET /users/1         详情          PUT    /users/1         全量更新（200/204）
+    DELETE /users/1      删除（204）    GET    /users/1/articles  子资源
+
+❌  GET /getUsers   POST /createUser   GET /user/list   GET /users/delete/1
 ```
 
-### 4. JSON 与 Java 的对应
+要点：复数名词、全小写、多词用 `-`、层级不超过 2 层；过滤／排序／分页走查询串 `?status=1&sort=age,desc&page=1&size=10`；版本放路径（`/v1/users`）最省事。
+
+### 1. 一个能直接抄的接口设计
+
+以"文章"资源为例，五个接口覆盖 90% 的增删改查场景：
+
+| 方法 + 路径 | 语义 | 成功状态码 | 响应体 |
+|---|---|---|---|
+| `GET /articles?page=1&size=10` | 分页列表 | 200 | `{code,msg,data:{list,total}}` |
+| `GET /articles/12` | 详情 | 200 / 404 | 单条对象 |
+| `POST /articles` | 创建 | 201 + `Location` 头 | 新建对象（含 id） |
+| `PUT /articles/12` | 全量更新 | 200 / 204 | 可空 |
+| `DELETE /articles/12` | 删除 | 204 | 空 |
+
+```http
+POST /my-web-app/articles HTTP/1.1
+Content-Type: application/json
+
+{"title":"HTTP 入门","content":"...","tags":["web","http"]}
+```
+
+```http
+HTTP/1.1 201 Created
+Location: /my-web-app/articles/13
+Content-Type: application/json;charset=UTF-8
+
+{"code":201,"msg":"created","data":{"id":13,"title":"HTTP 入门"}}
+```
+
+三条纪律：**路径里不放动词**；**错误也走统一结构**（`{"code":40001,"msg":"标题不能为空"}`，别只回状态码）；**分页返回 total**，前端才知道有几页。
+
+### 2. 常见反例与改法
+
+| 反例 | 问题 | 改法 |
+|---|---|---|
+| `GET /getArticleById?id=12` | 动词进路径，且暴露实现 | `GET /articles/12` |
+| `POST /articles/delete/12` | 用 POST 做删除，破坏语义 | `DELETE /articles/12` |
+| `GET /articles?type=1&category=2&tag=a&sort=1&order=2` | 查询串无命名规范 | 统一 `status=` `sort=field,asc` `page=&size=` |
+| 全部返回 200，错误放在 body 里 | 监控与网关无法识别失败 | 4xx／5xx 用真状态码，业务码放 body |
+
+## 七、JSON
+
+三条铁律：**键必须双引号**、**最后一个成员后不能有逗号**、**不支持注释**。
 
 | JSON | Java |
-|------|------|
-| `{}` | `Map` / POJO |
-| `[]` | `List` / 数组 |
-| `"str"` | `String` |
-| `123` | `Integer` / `Long` |
-| `3.14` | `Double` / `BigDecimal` |
-| `true` | `Boolean` |
-| `null` | `null` |
+|---|---|
+| `{}` / `[]` | `Map`、POJO / `List`、数组 |
+| `"str"` / `123` / `3.14` / `true` / `null` | `String` / `Integer`、`Long` / `Double`、`BigDecimal` / `Boolean` / `null` |
 
-**Jackson 常用注解：**
+```json
+{ "code": 200, "msg": "success",
+  "data": { "list": [{"id":1,"name":"张三"}], "total": 100, "pageNum": 1, "pageSize": 10 } }
+```
+
+统一返回体（`code`／`msg`／`data`）是实践惯例：HTTP 状态码表示"这次通信怎么样"，`code` 表示"业务怎么样"，两层别混。
+
 ```java
 public class User {
-    @JsonProperty("user_name")
-    private String username;          // JSON: user_name
-
-    @JsonIgnore
-    private String password;          // 不参与序列化
-
-    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
-    private LocalDateTime createTime;
-
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private String email;             // null 时不输出
+    @JsonProperty("user_name") private String username;   // 字段名与 JSON 不一致
+    @JsonIgnore private String password;                  // 不参与序列化
+    @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss") private LocalDateTime createTime;
 }
 ```
 
-### 5. JSON vs XML
+JSON 相比 XML：体积小、天然带类型、解析简单；XML 的命名空间和注释在现代 API 里基本用不上。
 
-| 特性 | JSON | XML |
-|------|------|-----|
-| 体积 | 小 | 大 |
-| 可读性 | 好 | 一般 |
-| 解析 | 简单 | 复杂 |
-| 数据类型 | 支持 | 都是字符串 |
-| 命名空间 | 无 | 有 |
-| 注释 | 不支持 | 支持 |
-| 现代主流 | ✅ | 逐渐淘汰 |
+### 1. Java 侧收发的三个必会操作
 
----
-
-## 七、前端如何调用后端接口
-
-### 1. XMLHttpRequest（传统 Ajax）
-
-```javascript
-// GET
-const xhr = new XMLHttpRequest();
-xhr.open('GET', 'https://api.github.com/users/octocat', true);
-xhr.onreadystatechange = function() {
-    if (xhr.readyState === 4) {
-        if (xhr.status === 200) {
-            const data = JSON.parse(xhr.responseText);
-            console.log(data);
-        } else {
-            console.error('请求失败：', xhr.status);
-        }
-    }
-};
-xhr.send();
-
-// POST
-const xhr2 = new XMLHttpRequest();
-xhr2.open('POST', '/api/login', true);
-xhr2.setRequestHeader('Content-Type', 'application/json');
-xhr2.onload = () => console.log(xhr2.responseText);
-xhr2.send(JSON.stringify({username: 'tom', password: '123456'}));
+```xml
+<!-- pom.xml：Jackson（Day9 之后可以换成 Spring 的自动转换） -->
+<dependency>
+  <groupId>com.fasterxml.jackson.core</groupId>
+  <artifactId>jackson-databind</artifactId>
+  <version>2.17.2</version>
+</dependency>
 ```
 
-### 2. fetch（现代推荐）
+```java
+ObjectMapper mapper = new ObjectMapper();
+
+// 1. 序列化：对象 → JSON 字符串
+String json = mapper.writeValueAsString(user);
+
+// 2. 反序列化：JSON → 对象（字段不存在会抛 UnrecognizedPropertyException）
+User u = mapper.readValue(json, User.class);
+mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false); // 忽略多余字段
+
+// 3. 只取部分字段：树模型，不用为临时结构建类
+JsonNode root = mapper.readTree(json);
+String title = root.path("data").path("title").asText();
+```
+
+`readValue` 抛 `JsonProcessingException`（受检异常）就说明体不合法，对应 400；`writeValueAsString` 遇到循环引用会栈溢出，用 `@JsonIgnore` 断开。
+
+### 2. 五个最容易写错的 JSON
+
+| 错误写法 | 正确写法 | 原因 |
+|---|---|---|
+| `{'name': 'tom'}` | `{"name": "tom"}` | 键必须双引号，单引号不合法 |
+| `{"name": "tom",}` | `{"name": "tom"}` | 尾逗号不合法 |
+| `{// 注释\n}` | 去掉注释 | 标准 JSON 不支持注释 |
+| `{"date": 2024-09-11}` | `{"date": "2024-09-11"}` | 日期当字符串，别裸写 |
+| 传 `Long` id 给前端 | 用 `String` 或前端用 BigInt | JS 的 Number 超过 2^53 会丢精度 |
+
+### 3. JSON 与 XML
+
+| | JSON | XML |
+|---|---|---|
+| 体积 | 小（无闭合标签） | 大 |
+| 类型 | 数字、布尔原生 | 全是文本，靠自己约定 |
+| 解析 | `JSON.parse` 一行 | DOM／SAX／JAXB |
+| 强项 | Web API、配置文件 | 文档结构、需要 schema 校验的场景 |
+
+## 八、前端怎么调后端
 
 ```javascript
-// GET
-fetch('https://api.github.com/users/octocat')
-    .then(response => {
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        return response.json();
-    })
-    .then(data => console.log(data))
-    .catch(err => console.error(err));
-
-// POST
-fetch('/api/login', {
+// fetch：原生。注意它只在网络错误时 reject，4xx/5xx 仍走 then
+const res = await fetch('/my-web-app/api/user', {
     method: 'POST',
-    headers: {
-        'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({username: 'tom', password: '123456'})
-})
-    .then(res => res.json())
-    .then(data => console.log(data));
-```
-
-**async/await 版本：**
-```javascript
-async function login() {
-    try {
-        const res = await fetch('/api/login', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({username: 'tom', password: '123456'})
-        });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json();
-        console.log(data);
-    } catch (err) {
-        console.error(err);
-    }
-}
-```
-
-### 3. axios（第三方库，最流行）
-
-```javascript
-// 引入：<script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
-
-// GET
-axios.get('/api/users', {params: {page: 1, size: 10}})
-    .then(res => console.log(res.data))
-    .catch(err => console.error(err));
-
-// POST
-axios.post('/api/users', {username: 'tom', age: 25})
-    .then(res => console.log(res.data));
-
-// 拦截器（统一处理 Token、错误）
-axios.interceptors.request.use(config => {
-    const token = localStorage.getItem('token');
-    if (token) config.headers.Authorization = 'Bearer ' + token;
-    return config;
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'tom', password: '123456' })
 });
-
-axios.interceptors.response.use(
-    res => res.data,
-    err => {
-        if (err.response?.status === 401) location.href = '/login';
-        return Promise.reject(err);
-    }
-);
+if (!res.ok) throw new Error('HTTP ' + res.status);
+const data = await res.json();
 ```
 
-### 4. 三者对比
+```javascript
+// axios：自动 JSON、有拦截器，工程里最常用
+axios.interceptors.request.use(cfg => {
+    const token = localStorage.getItem('token');
+    if (token) cfg.headers.Authorization = 'Bearer ' + token;
+    return cfg;
+});
+axios.interceptors.response.use(r => r.data, err => {
+    if (err.response?.status === 401) location.href = '/login';
+    return Promise.reject(err);
+});
+```
 
-| 特性 | XMLHttpRequest | fetch | axios |
-|------|----------------|-------|-------|
-| 原生 | ✅ | ✅ | ❌（第三方） |
-| Promise | ❌ | ✅ | ✅ |
-| 拦截器 | ❌ | ❌ | ✅ |
-| 自动 JSON | ❌ | ❌ | ✅ |
-| 超时 | 手动 | 手动 | ✅ |
-| 取消请求 | ✅ | AbortController | ✅ |
-| 浏览器兼容 | 好 | 好（旧版需 polyfill） | 好 |
+| | XMLHttpRequest | fetch | axios |
+|---|---|---|---|
+| 原生 / Promise / 拦截器 | 原生 / ❌ / ❌ | 原生 / ✅ / ❌ | 第三方 / ✅ / ✅ |
+| 超时 | 手动 | 手动（`AbortController`） | 内置 `timeout` |
 | 推荐度 | 低 | 中 | 高 |
 
-### 5. 跨域问题（CORS）
+### 三种提交方式的编码差异
 
-**什么是跨域：** 浏览器同源策略限制，协议、域名、端口任一不同即为跨域。
+| 写法 | 实际 Content-Type | 后端怎么取 |
+|---|---|---|
+| `<form method="post">`（无 enctype） | `application/x-www-form-urlencoded` | `req.getParameter()` |
+| `<form enctype="multipart/form-data">` | `multipart/form-data; boundary=...` | `@MultipartConfig` + `req.getPart()` |
+| `fetch` + `JSON.stringify` | `application/json` | `req.getReader()` + Jackson |
 
-```
-当前页面：https://example.com
-请求地址：https://api.example.com   → 跨域（域名不同）
-请求地址：http://example.com        → 跨域（协议不同）
-请求地址：https://example.com:8080  → 跨域（端口不同）
-请求地址：https://example.com/api   → 同源
-```
+这张表能解释 80% 的"参数为 null"。
 
-**解决方式：**
+### XHR 版本（老代码里常见）
 
-**方式一：服务端设置 CORS 头**
-```java
-response.setHeader("Access-Control-Allow-Origin", "https://example.com");
-response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE");
-response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-response.setHeader("Access-Control-Allow-Credentials", "true");
-```
-
-**方式二：Nginx 反向代理**
-```nginx
-location /api/ {
-    proxy_pass http://backend:8080/;
-}
-```
-
-**方式三：开发环境代理（Vue/React）**
 ```javascript
-// vite.config.js
-export default {
-    server: {
-        proxy: {
-            '/api': {
-                target: 'http://localhost:8080',
-                changeOrigin: true
-            }
-        }
+const xhr = new XMLHttpRequest();
+xhr.open('POST', '/my-web-app/api/user');
+xhr.setRequestHeader('Content-Type', 'application/json');   // 必须手设
+xhr.onreadystatechange = () => {
+    if (xhr.readyState === 4 && xhr.status === 200) {
+        console.log(JSON.parse(xhr.responseText));
     }
-}
+};
+xhr.send(JSON.stringify({ username: 'tom' }));
 ```
 
-**预检请求（OPTIONS）：** 复杂请求（如带自定义头、PUT/DELETE）会先发 OPTIONS 预检，服务器需正确响应。
+XHR 的坑：`status` 为 0 是请求被拦（跨域／断网），不是服务器返回 0；`readyState` 要等 4 才是完成。这两点让 fetch／axios 全面取代了它。
 
----
+## 九、本机可直接验证
 
-## 八、实战练习：用 Postman 和浏览器抓包
-
-### 练习 1：用 Postman 请求 GitHub API
-
-**步骤：**
-1. 下载 [Postman](https://www.postman.com/downloads/) 或使用网页版
-2. 新建请求，方法选 `GET`
-3. URL 输入 `https://api.github.com/users/octocat`
-4. 点击 Send
-
-**观察：**
-- **状态码**：200 OK
-- **响应头**：`Content-Type: application/json; charset=utf-8`、`X-RateLimit-Limit` 等
-- **响应体**：JSON 对象，含 `login`、`id`、`avatar_url`、`followers` 等
-
-**尝试其他请求：**
-
-| 请求 | 说明 |
-|------|------|
-| `GET https://api.github.com/users/octocat/repos` | 用户仓库列表（数组） |
-| `GET https://api.github.com/repos/octocat/Hello-World` | 仓库详情 |
-| `GET https://api.github.com/search/repositories?q=java` | 搜索 Java 仓库 |
-| `GET https://api.github.com/users/not_exist_xxx` | 观察 404 |
-| `GET https://api.github.com/rate_limit` | 查看速率限制 |
-
-**分析响应头：**
-```
-X-RateLimit-Limit: 60              未认证每小时 60 次
-X-RateLimit-Remaining: 55          剩余次数
-X-RateLimit-Reset: 1694419200      重置时间（Unix 时间戳）
-```
-
-### 练习 2：用浏览器开发者工具抓包
-
-**步骤：**
-1. 打开 Chrome，访问 `https://api.github.com/users/octocat`
-2. 按 `F12` 打开开发者工具
-3. 切换到 **Network** 标签
-4. 刷新页面，看到请求列表
-
-**查看：**
-- **Headers**：
-  - General：Request URL、Method、Status Code
-  - Response Headers：Content-Type、Cache-Control 等
-  - Request Headers：User-Agent、Accept 等
-- **Preview**：JSON 格式化预览
-- **Response**：原始响应文本
-- **Timing**：各阶段耗时（DNS、TCP、TTFB）
-
-**在 Console 中执行 fetch：**
-```javascript
-fetch('https://api.github.com/users/octocat')
-    .then(res => {
-        console.log('状态码：', res.status);
-        console.log('Content-Type：', res.headers.get('Content-Type'));
-        return res.json();
-    })
-    .then(data => console.log(data))
-    .catch(err => console.error(err));
-```
-
-### 练习 3：模拟一个完整的登录流程
-
-**目标：** 理解 Cookie 如何在请求间传递。
-
-**步骤：**
-1. 用浏览器访问一个带登录的网站（如 GitHub 登录页）
-2. 打开开发者工具 Network
-3. 登录时观察：
-   - POST 请求携带表单数据
-   - 响应 `Set-Cookie` 下发 Session ID
-   - 后续请求自动携带 `Cookie`
-4. 在 Application → Cookies 中查看所有 Cookie
-
-**思考：**
-- 为什么刷新页面不会掉登录？（Cookie 携带 JSESSIONID）
-- 清除 Cookie 后会怎样？（登录失效）
-- 关闭浏览器再打开呢？（取决于 Cookie 是否持久化）
-
-### 练习 4：分析状态码
-
-用 Postman 访问以下 URL，记录状态码和含义：
-
-| URL | 预期状态码 |
-|-----|-----------|
-| `https://api.github.com/users/octocat` | 200 |
-| `https://api.github.com/users/not_exist_xyz` | 404 |
-| `https://api.github.com/user`（未认证） | 401 |
-| `https://httpbin.org/status/500` | 500 |
-| `https://httpbin.org/status/301` | 301 |
-| `https://httpbin.org/delay/10` | 可能超时 |
-
-### 练习 5：理解方法语义
-
-用 `https://httpbin.org` 测试各种方法：
-
-| 请求 | 说明 |
-|------|------|
-| `GET https://httpbin.org/get?name=tom` | 观察 query 参数回显 |
-| `POST https://httpbin.org/post`（Body JSON） | 观察 body 回显 |
-| `PUT https://httpbin.org/put` | 观察方法 |
-| `DELETE https://httpbin.org/delete` | 观察方法 |
-| `GET https://httpbin.org/headers` | 观察请求头 |
-| `GET https://httpbin.org/cookies` | 观察 Cookie |
-| `GET https://httpbin.org/status/418` | 彩蛋状态码（I'm a teapot） |
-
----
-
-## 九、常见问题与排错
-
-| 问题 | 原因 | 解决 |
-|------|------|------|
-| 404 Not Found | URL 错误或资源不存在 | 检查 URL、路径拼写 |
-| 401 Unauthorized | 未认证 | 加 Token 或登录 |
-| 403 Forbidden | 无权限 | 检查权限 |
-| 405 Method Not Allowed | 方法不匹配 | 换 GET/POST 等 |
-| 415 Unsupported Media Type | Content-Type 错误 | 加 `Content-Type: application/json` |
-| CORS 错误 | 跨域未放行 | 服务端加 CORS 头 |
-| 请求超时 | 网络慢或服务器慢 | 加超时、检查网络 |
-| 中文乱码 | 编码不一致 | 统一 UTF-8 |
-| Cookie 不生效 | Domain/Path 不匹配 | 检查 Cookie 属性 |
-| Session 丢失 | 未携带 Cookie 或超时 | 检查 Cookie、延长超时 |
-| POST 参数收不到 | Content-Type 不对 | 表单用 `x-www-form-urlencoded`，JSON 用 `application/json` |
-| 重定向循环 | Location 指向自身 | 检查重定向逻辑 |
-
----
-
-## 十、总结与拓展
- 1. HTTP 是什么：像餐厅点菜
-
-- **请求/响应模型**：你点单（请求）→ 后厨做菜（服务器处理）→ 上菜（响应）。每次通信都是这么一来一回。
-- **无状态**：厨师不记得你上次点了啥。所以 HTTP 每次请求都得"自我介绍"，服务器默认把你当陌生人——这就是为什么需要 Cookie/Session 补状态。
-- **HTTPS = HTTP + 加密**（TLS），端口 443；HTTP 是明文 80。现在网站基本全是 HTTPS，浏览器看到 HTTP 会标"不安全"。
-
-## 2. 请求：点单信息（请求行 + 头 + 体）
-
-- **请求行** = 方法 + URL + 协议版本，回答三件事：**干什么 + 找谁 + 按什么规矩**。
-- **方法语义**：`GET 查 / POST 增 / PUT 改 / DELETE 删`。注意两个词：
-    - **幂等** = 做一次和做一百次效果一样（GET/PUT/DELETE 是，POST 不是）
-    - **安全** = 不改变服务器状态（GET 是，POST 不是）
-- **GET vs POST 核心区别**：GET 参数放 URL（可见、可被缓存/收藏、有长度限制）；POST 放请求体（不可见、默认不缓存）。⚠️ 笔记里特别提醒：GET 不是"只能查"，POST 也不是"更安全"——明文照样泄露，必须靠 HTTPS。
-- **Header 是元信息**，最常碰的：`Content-Type`（告诉服务器 body 是什么格式，JSON 就写 `application/json`）、`Cookie`、`Authorization`（token）。
-
-## 3. 响应：上菜结果，看状态码
-
-口诀就 10 个字：**2成 3转 4客错 5服错**。易混的三对：
-
-|对比|区别|
-|---|---|
-|401 vs 403|401 **你是谁**（没登录）；403 **你不配**（登录了但没权限）|
-|301 vs 302|301 永久搬家（浏览器会缓存）；302 临时挪一下|
-|502 vs 504|502 后端**连不上**；504 后端连上了但**超时**|
-
-## 4. 记住状态：Cookie 和 Session（第一天最重要的一对）
-
-**为什么需要**：HTTP 无状态，刷新页面服务器就"失忆"，登录状态就丢了。
-
-**比喻**：Cookie = 你手里的**会员卡**（存在浏览器，每次进门自动亮卡）；Session = 收银台的**小本本**（存在服务器，记着你的消费记录）。流程就是图里的 ③：登录 → 服务器 `Set-Cookie` 下发 JSESSIONID → 浏览器存 → 之后每个请求自动带上 → 服务器凭 ID 找到你的小本本。
-
-**对比记忆**：
-
-- **Cookie**：在客户端，≤4KB，可长期保存，明文不安全，但**不占服务器内存**
-- **Session**：在服务器，能存对象，安全，但**占内存**；多台服务器部署时 Session 不共享 → 分布式要用 Redis 集中存，或者干脆用 JWT 无状态方案
-- 两个安全点顺带记：`HttpOnly` 防 XSS 偷 Cookie，`SameSite` 防 CSRF 伪造请求
-
-## 5. 后半场：RESTful + JSON + 前端调用（快速过）
-
-- **RESTful 一句话**：URL 用**名词**表示资源，用 **HTTP 方法**表示动作。`GET /users` 对，`GET /getUsers` 错（URL 里不许出现动词）。
-- **JSON 三条铁律**：键必须**双引号**；不能有**尾逗号**；不支持注释。对象 `{}`、数组 `[]`。
-- **前端三兄弟**：XHR（老古董）→ fetch（原生支持 Promise）→ axios（最流行，有拦截器统一加 token、统一处理 401 跳登录）。
-- **跨域**：协议 / 域名 / 端口任一不同就是跨域，浏览器同源策略会拦；解决靠服务端加 CORS 头，或 Nginx / 开发代理转发。
-
-
-
-
-### 拓展阅读
-
-- [MDN HTTP 文档](https://developer.mozilla.org/zh-CN/docs/Web/HTTP)
-- [RFC 7231（HTTP/1.1 语义）](https://datatracker.ietf.org/doc/html/rfc7231)
-- [RESTful API 设计指南](https://restfulapi.net/)
-- [JSON 官方介绍](https://www.json.org/json-zh.html)
-- [HTTP 状态码大全](https://httpstatuses.com/)
-- [GitHub REST API 文档](https://docs.github.com/rest)
-- [《图解 HTTP》](https://book.douban.com/subject/25863515/)
-
-### 明日预告
-
-Day2 将学习 **Java Web 环境搭建与 Servlet 入门**：
-- 搭建 JDK + Maven + Tomcat + IDEA 环境
-- 理解 Servlet 生命周期
-- 编写第一个 Servlet
-- 掌握 `HttpServletRequest` 和 `HttpServletResponse`
-- 把今天的 HTTP 知识落地到 Java 代码中
-
----
-
-## 附录：常用工具与命令
-
-### 1. curl 命令
+前提：Day2 的 `my-web-app` 已部署（Tomcat 10.1.59，端口 8080，跑在 JDK 21 上），`contextPath = /my-web-app`。
 
 ```bash
-# GET
-curl https://api.github.com/users/octocat
+# 1. 只取响应头（HEAD），看清状态行和 Content-Type
+curl -I http://localhost:8080/my-web-app/hello
 
-# 带 Header
-curl -H "Accept: application/json" https://api.github.com/users/octocat
+# 2. -v 打印完整报文：> 开头是请求，< 开头是响应
+curl -v "http://localhost:8080/my-web-app/hello?name=tom"
 
-# POST JSON
-curl -X POST https://httpbin.org/post \
-     -H "Content-Type: application/json" \
-     -d '{"username":"tom","password":"123456"}'
+# 3. 收 Cookie 到文件，再带着它请求，观察 JSESSIONID 是否复用
+curl -i -c cookies.txt http://localhost:8080/my-web-app/hello
+curl -b cookies.txt http://localhost:8080/my-web-app/hello
 
-# 查看响应头
-curl -i https://api.github.com/users/octocat
+# 4. 看 302 与 Location 头（加 -L 让 curl 自己跟随）
+curl -i http://localhost:8080/my-web-app/login
 
-# 只显示响应头
-curl -I https://api.github.com/users/octocat
+# 5. 模拟浏览器发预检：看有没有 Access-Control-Allow-* 头
+curl -i -X OPTIONS http://localhost:8080/my-web-app/hello \
+  -H "Origin: http://localhost:5173" \
+  -H "Access-Control-Request-Method: PUT"
 
-# 保存 Cookie
-curl -c cookies.txt https://example.com/login -d "username=tom&password=123"
-
-# 携带 Cookie
-curl -b cookies.txt https://example.com/profile
-
-# 跟随重定向
-curl -L https://httpbin.org/redirect/3
-
-# 显示详细过程
-curl -v https://api.github.com/users/octocat
+# 6. 用错 Content-Type，验证"参数为 null"
+curl -i -X POST http://localhost:8080/my-web-app/login \
+  -H "Content-Type: application/json" -d '{"username":"admin"}'
 ```
 
-### 2. 浏览器快捷键
+浏览器侧：F12 → Network，勾上 Preserve log；点开任一请求看 Headers（Request／Response 分栏）、Payload、Timing（DNS／TCP／TTFB）；Application → Cookies 看 `Path`、`HttpOnly`、`SameSite` 三个值。
 
-| 操作 | Chrome | Firefox |
-|------|--------|---------|
-| 开发者工具 | F12 / Ctrl+Shift+I | F12 |
-| Network | Ctrl+Shift+I → Network | 同 |
-| Console | Ctrl+Shift+J | 同 |
-| 强制刷新 | Ctrl+Shift+R | 同 |
-| 查看源码 | Ctrl+U | 同 |
+预期现象（第 5 条）：Tomcat 的 `HttpServlet.doOptions` 会自动补 `Allow: GET, HEAD, POST, PUT, DELETE, OPTIONS`，但没有 `Access-Control-Allow-Origin`，所以浏览器侧仍报 CORS——这说明"服务器回应了，但没给授权"。
 
-### 3. Postman 技巧
+### Postman 里怎么复现同一套实验
 
-- **环境变量**：`{{baseUrl}}/api/users`
-- **集合**：把相关请求组织成 Collection
-- **测试脚本**：
-```javascript
-pm.test("状态码为 200", () => pm.response.to.have.status(200));
-pm.test("返回 JSON", () => pm.response.to.be.json);
-pm.test("包含 data 字段", () => {
-    const json = pm.response.json();
-    pm.expect(json).to.have.property('data');
-});
-```
-- **环境切换**：开发/测试/生产
-- **导入导出**：分享集合
+1. 新建 Request，方法选 `POST`，URL 填 `http://localhost:8080/my-web-app/login`。
+2. **Body** 页签 → `x-www-form-urlencoded` → 填 `username=admin`、`password=123456` → Send，看到 302。
+3. 切到 **Body → raw → JSON**，`Content-Type` 随之变成 `application/json` → Send，后端 `getParameter` 拿到 null（就是上面第 6 条的对照实验）。
+4. 注意 Postman **不受同源策略限制**——这正是"Postman 正常、浏览器报 CORS"的原因，别拿 Postman 的结果当真机结论。
+5. 想模拟完整会话：打开 Cookies 管理器，先跑登录请求，`JSESSIONID` 会自动出现，后续请求自动携带。
 
-### 4. 在线测试站点
+## 十、常见坑与排错
 
-| 站点 | 用途 |
-|------|------|
-| [httpbin.org](https://httpbin.org/) | HTTP 请求回显 |
-| [jsonplaceholder.typicode.com](https://jsonplaceholder.typicode.com/) | 模拟 RESTful API |
-| [api.github.com](https://api.github.com/) | 真实 API 练习 |
-| [reqres.in](https://reqres.in/) | 模拟用户 API |
-| [webhook.site](https://webhook.site/) | 接收请求测试 |
-| [httpstatuses.com](https://httpstatuses.com/) | 状态码查询 |
+| 现象 | 根因 | 排查/修复 |
+|---|---|---|
+| `getParameter()` 拿到 `null` | `Content-Type: application/json` 的体不会被解析成参数 | 改读 `req.getReader()` 再反序列化，或前端改用表单编码 |
+| POST 中文变 `????` | 没设请求编码，默认按 ISO-8859-1 解码 | `req.setCharacterEncoding("UTF-8")` 放在**第一次** `getParameter` 之前 |
+| 响应中文乱码 | 只调了 `setCharacterEncoding` 或都没调 | `resp.setContentType("text/html;charset=UTF-8")` 一次搞定 |
+| 415 Unsupported Media Type | 发了 JSON 体但没写 `Content-Type` | 补 `Content-Type: application/json` |
+| 浏览器报 CORS 但 Postman 正常 | 同源策略只在浏览器生效 | 服务端加 `Access-Control-Allow-*`，并放行 `OPTIONS` |
+| 带了 `Allow-Origin: *` 仍被拦 | 请求带 Cookie／凭证，`*` 无效 | 回显具体 `Origin` + `Allow-Credentials: true` |
+| 登录后刷新掉登录 | `JSESSIONID` 的 `Path` 与请求路径不匹配 | F12 看 Cookie 的 Path／Domain，与 `getContextPath()` 对齐 |
+| 第二个请求变成新会话 | 跨域没开凭证（`credentials: 'include'`） | 前后端同时开凭证，Cookie 设 `SameSite=None; Secure` |
+| 改域名后一直被跳到老站 | 301 被浏览器永久缓存 | 迁移期改用 302；中招用户只能清缓存 |
+| 刷新页面重复提交订单 | 没做 PRG | 处理成功后 `sendRedirect` 到 GET 结果页 |
+| 304 一直不出现 | 只发了 `Last-Modified` 而秒级内改动，或响应带 `no-store` | 用 `ETag` + `If-None-Match` 做精确校验 |
+| 更新前端后用户还是旧页面 | HTML 被强制缓存，引用了旧的 js／css | HTML 设 `Cache-Control: no-cache`，静态资源带哈希名 |
+| `curl` 传中文参数，后端收到乱码 | URL 里的中文没编码 | 用 `--data-urlencode "name=张三"` 或 `-G` 配合 |
+| 上传大文件报 413 | 超过 Tomcat `maxPostSize`（默认 2MB）或 `maxSwallowSize` | 调 `@MultipartConfig(maxFileSize=...)` 与 Connector 配置 |
+| `curl: (7) Failed to connect to localhost port 8080` | Tomcat 没启动，或端口不是 8080 | 看 `logs/catalina.out`；`netstat -ano \| findstr :8080` |
+| 浏览器提示 `ERR_CERT_AUTHORITY_INVALID` | 用了自签证书 | 本地开发先跑 http，或把证书导入受信任根 |
 
----
+## 十一、小结
 
+### 一句话记住
 
+1. HTTP 是**一次性、无状态、明文**的请求／响应文本协议；状态靠 Cookie 运输、Session 存储。
+2. 方法表只记：`GET` 查不改、`POST` 改不幂等、`PUT` 改幂等、`DELETE` 删幂等；`OPTIONS` 专管预检。
+3. 状态码：2 成 3 转 4 客错 5 服错；401 vs 403 = 没登录 vs 没权限。
+4. `Content-Type` 决定体能不能被解析，`charset` 决定用什么字符集解码——"参数为 null"和"乱码"九成出在这一格。
+5. REST = 名词 URL + 方法表意 + 状态码表结果。
+
+### 高频面试题
+
+1. **HTTP 无状态，为什么还能保持登录？** 协议不存状态，靠 Cookie 每次携带 `JSESSIONID`，服务器拿它在内存里找回 `HttpSession`；或客户端持有 JWT，服务器验签即可。
+2. **GET 和 POST 的本质区别？** 语义不同（安全、幂等），具体表现是参数位置、能否缓存、是否进历史记录。长度限制来自浏览器和服务器配置，不是协议规定。
+3. **301、302、307 怎么选？** 永久用 301／308，临时用 302／307；要保住 POST 方法就用 307／308；301 会被浏览器长期缓存，迁移慎用。
+4. **Cookie 和 Session 的区别与联系？** Cookie 存客户端、4KB、可长期；Session 存服务器、能放对象、默认 30 分钟。二者是"钥匙与锁"，Session 靠 Cookie 传 ID。
+5. **CORS 预检发了什么，为什么有时找不到业务请求？** 非简单请求先发 `OPTIONS` + `Origin` + `Access-Control-Request-Method/Headers`；预检不通过浏览器直接报错，业务请求根本没发出。
+6. **`no-cache` 和 `no-store` 一样吗？** 不一样：`no-cache` 可以存但每次都要回源校验（可能得 304），`no-store` 完全不存。
+7. **JWT 和 Session 怎么选？** 单体应用、要能"立刻踢人"、会话里有大量数据 → Session；多端（App／小程序）、服务无状态横向扩容、跨域 → JWT，代价是要自己做吊销（黑名单／短过期 + 刷新令牌）。
+8. **`304` 算请求成功吗？** 算。它是协商缓存命中，浏览器用本地副本渲染，DevTools 里会显示为灰色或 "(from disk cache)" 一类的标记。
+
+### 明日衔接
+
+Day2 把这些名词全变成 Java 对象：`HttpServletRequest` 是请求报文，`HttpServletResponse` 是响应报文，Tomcat 是那个替你把 socket 字节解析成对象的容器。
