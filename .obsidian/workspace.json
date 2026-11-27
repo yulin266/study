@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "aaaanotes/javaweb+ai/notes/CSS.md",
+                "file": "aaaanotes/mysql/mysql入门教程.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "CSS"
+              "title": "mysql入门教程"
             }
           }
         ]
@@ -187,8 +187,12 @@
   },
   "active": "61ed680cf60ddf22",
   "lastOpenFiles": [
-    "aaaanotes/javaweb+ssm/Day14：综合项目：博客系统（SSM 完整实战）.md",
+    "aaaanotes/苍穹外卖/Day 01.md",
+    "aaaanotes/mysql/mysql入门教程.md",
+    "aaaanotes/mysql",
+    "aaaanotes/javase/未命名.base",
     "aaaanotes/javaweb+ai/notes/CSS.md",
+    "aaaanotes/javaweb+ssm/Day14：综合项目：博客系统（SSM 完整实战）.md",
     "aaaanotes/javaweb+ssm/Day1：HTTP 与 Web 基础学习文档.md",
     "aaaanotes/javaweb+ai/notes",
     "aaaanotes/javaweb+ai/未命名.md",
@@ -209,21 +213,17 @@
     "aaaanotes/javaweb+ssm/未命名.base",
     "aaaanotes/javaweb+ssm/未命名 1.base",
     "aaaanotes/javaweb+ssm/未命名 2.base",
-    "aaaanotes/javaweb+ssm/未命名 3.base",
     "aaaanotes/javase/21_4.HashSet.md",
-    "aaaanotes/javase/未命名 1.base",
     "aaaanotes/javase/24.反射.md",
     "aaaanotes/javase/23.线程Thread.md",
     "aaaanotes/javase/22 . 数据流.md",
     "aaaanotes/javaweb+ssm/Day6：数据库基础（MySQL）.md",
     "aaaanotes/javaweb+ssm/Day12：Spring MVC.md",
-    "aaaanotes/苍穹外卖/Day 01.md",
     "aaaanotes/javaweb+ssm/Day11：Spring 核心（IoC、DI、AOP）.md",
     "aaaanotes/未命名.md",
     "aaaanotes/javaweb+ssm/Day10：MyBatis 进阶.md",
     "aaaanotes/javaweb+ssm/Day9：MyBatis 入门.md",
     "java_files_image.png",
-    "aaaanotes/javaweb+ssm/0.基本.md",
     "_tmp_screenshot2.png",
     "_tmp_screenshot.png",
     "assets/Pasted image 20260918211732.png",
