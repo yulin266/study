@@ -19,32 +19,32 @@
 - Redis,MongDB
     
 
-## DBMS：数据库管理系统
+# DBMS：数据库管理系统
 
 - 数据库的管理软件，科学有效的管理数据，维护和获取数据。
     
 - mysql是目前最流程的关系型数据库管理系统之一。体积小，速度快，总体拥有成本低，找人成本低适用中小型、大型网站。
     
 
-### 连接数据库
+## 连接数据库
 
 mysql -uroot -p
 
-### 刷新权限
+## 刷新权限
 
 flush privileges;
 
-### 显示数据库
+## 显示数据库
 
 show databases;
 
-### 切换使用数据库
+## 切换使用数据库
 
 如果库名或表名是特殊字符，需要带``
 
 use test1;
 
-### 查看所有表
+## 查看所有表
 
 show tables;
 
@@ -52,15 +52,15 @@ show tables;
 
 describe a;
 
-### 创建数据库
+## 创建数据库
 
 create database if not exists wes1;
 
-### 删除数据库
+## 删除数据库
 
 drop database if exists wes1;
 
-### 数据库语言
+## 数据库语言
 
 DDL:定义语言
 
@@ -70,27 +70,34 @@ DQL:查询语言
 
 DCL：控制语言
 
-### 数据库的列类型
+## 数据库的列类型
 
-#### 数值类型
+### 数值类型
 
 tinyint:1Bytes; smallint:2Bytes;  mediumint:3Bytes;  int:4Bytes;  bigint:8Bytes;   float:4Bytes;   double:8Bytes;
 
 decimal(M,D):M>D?M+2:D+2字符串形式的浮点数
 
-#### 日期时间类型
+### 日期时间类型
 
 date:3;   time:3;   year:1;   datetime:8;    timestamp:4
 
-#### 字符类型
+## 字符类型
 
-char:0-255bytes;   varchar:0-65535bytes;    tinyblob:0-255bytes;    tinytext:0-255bytes;    blob:0-65535bytes
+`%%char:0-255bytes;`  
+`varchar:0-65535bytes;` 
+`tinyblob:0-255bytes;`  
+`tinytext:0-255bytes;`  
+`blob:0-65535bytes`
 
-text:0-65535bytes;    mediumblob:0-16777215bytes;   mediumtext:0-16777215bytes;
+`text:0-65535bytes;`    
+`mediumblob:0-16777215bytes;`  
+`mediumtext:0-16777215bytes;`
 
-longblob:0-4294967295bytes;   longtext:0-4294967295bytes
+`longblob:0-4294967295bytes;`  
+`longtext:0-4294967295bytes%%`
 
-### 数据库的字段属性
+## 数据库的字段属性
 
 Unsigned:
 
@@ -135,7 +142,7 @@ gmt_create:创建时间
 
 gmt_update:更新时间
 
-### 创建数据表
+## 创建数据表
 
 create table if not exists `student`(  
 `id` INT(4) NOT NULL AUTO_INCREMENT COMMENT '',  
@@ -160,7 +167,7 @@ show create table student
 
 desc student
 
-### MyISAM和InnoDB的区别
+## MyISAM和InnoDB的区别
 
 InnoDB:
 
@@ -206,7 +213,7 @@ drop table if exists teacher1//删除表
 
 注意：
 
-- ``字段名使用这个包裹
+- ``字段名使用`这个包裹
     
 - 注释/**/
     
@@ -215,7 +222,7 @@ drop table if exists teacher1//删除表
 - 符号用英文
     
 
-## mysql数据管理
+# mysql数据管理
 
 ### 外键
 
@@ -266,14 +273,14 @@ truncate tablename:完全清空一个数据库表，表的结构、索引和约�
 
 不同点：
 
-- truncate重新设置自增列
+- truncate重新设置自增列，计数器归0
     
 - truncate不影响事务
     
 
 DELETE删除后，重启数据库，此时：
 
-- InnoDB：自增列从1开始，存在内存当中，断电即失
+- InnoDB：5.7之前自增列从1开始，存在内存当中，断电即失
     
 - MyISAM:继续从上一个自增量开始，存在文件中，不会丢失
     
@@ -288,7 +295,7 @@ select name as studentName from student;
 select name studentName from student;  
 select * from student as st;  
 select * from student st;  
-//函数concat(a,b)  
+//函数concat(a,b)  连接字符串的函数
 select concat('姓名',name) new_name from student;
 
 ### 去重
@@ -332,7 +339,7 @@ between
 like:like+%(代表0到任意字符),like+_(代表一个字符)  
 in(具体的一个或多个值)
 
-### 联表查询
+### 4.4联表查询
 
 > join
 
@@ -342,11 +349,12 @@ right join ：会把右表中返回所有的值，即使左表中没有匹配的
 
 inner join:如果表中至少有一个匹配，就会返回行
 
-select s1.studentno,s1.studentname,  
-re1.subjectno,re1.studentresult from student s1  
-inner join  
-result re1  
-on s1.studentno=re1.studentno;
+`select s1.studentno,s1.studentname,`  
+`re1.subjectno,re1.studentresult` 
+`from student s1  -----------左表`
+`inner join`  
+`result re1  -----------右表`
+`on s1.studentno=re1.studentno;`
 
 join on:连接查询；join where:等值查询
 
@@ -363,11 +371,12 @@ from student s
 inner join grade g  
 on s.gradeId=g.gradeId
 
-### 分页和排序
+###  4.5 分页和排序
 
 排序：升序：asc 降序：desc(默认)  
 select studentname,studentgrade from  
 students order by studentgrade desc;  
+
 分页：缓解数据库压力，加强用户体验  
 select studentname,studentgrade from  
 students order by studentgrade desc  
