@@ -1,0 +1,34 @@
+# Local backups, editor state and machine-specific settings
+.local/
+.idea/
+.obsidian/
+.vscode/
+.smarttomcat/
+*.iml
+*.ipr
+*.iws
+
+# Build and runtime output
+**/target/
+**/out/
+*.class
+*.log
+*.pid
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+**/application-dev.yml
+**/application-local.yml
+**/db-local.properties
+*.pem
+*.key
+
+# Installers, archives and manually copied libraries
+*.exe
+*.zip
+*.jar
+!**/maven-wrapper.jar
+.DS_Store
+Thumbs.db

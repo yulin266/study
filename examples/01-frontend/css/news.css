@@ -1,0 +1,6 @@
+/* 新闻排版练习共用的外部样式表。 */
+body { max-width: 960px; margin: 32px auto; padding: 0 20px; font-family: sans-serif; line-height: 1.6; }
+h1 { font-size: 28px; line-height: 1.4; }
+a { color: #245c9c; text-decoration: none; }
+.date { color: #808080; margin-left: 12px; }
+p { line-height: 1.6; text-indent: 2em; }

@@ -1,0 +1,9 @@
+CREATE DATABASE IF NOT EXISTS jdbcstudy CHARACTER SET utf8mb4;
+USE jdbcstudy;
+CREATE TABLE IF NOT EXISTS users (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(50) NOT NULL,
+    password VARCHAR(100) NOT NULL,
+    email VARCHAR(100),
+    birthday DATE
+);
