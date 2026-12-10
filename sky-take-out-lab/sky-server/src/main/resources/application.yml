@@ -1,0 +1,47 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: sky-take-out-lab
+  # PageHelper 1.3.0 与 Spring Boot 2.6+ 存在循环依赖，课程原版也要加这一行
+  main:
+    allow-circular-references: true
+  datasource:
+    druid:
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      url: jdbc:mysql://localhost:3306/sky_take_out_lab?serverTimezone=Asia/Shanghai&useUnicode=true&characterEncoding=utf-8&zeroDateTimeBehavior=convertToNull&useSSL=false&allowPublicKeyRetrieval=true
+      username: root
+      password: ${DB_PASSWORD:123456}
+  redis:
+    host: ${REDIS_HOST:127.0.0.1}
+    port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:}
+    database: 0
+    timeout: 3000ms
+    lettuce:
+      pool:
+        max-active: 20
+        max-idle: 10
+        min-idle: 0
+
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+# 本地文件上传目录（课程用阿里云 OSS，这里用本地磁盘代替）
+sky:
+  jwt:
+    admin-secret-key: ${JWT_ADMIN_SECRET:sky-take-out-lab-admin-secret-2026}
+    admin-ttl: 7200000
+    admin-token-name: token
+    user-secret-key: ${JWT_USER_SECRET:sky-take-out-lab-user-secret-2026}
+    user-ttl: 7200000
+    user-token-name: authentication
+  upload:
+    dir: ${UPLOAD_DIR:D:/study-demo/uploads}
+
+logging:
+  level:
+    com.sky: info
