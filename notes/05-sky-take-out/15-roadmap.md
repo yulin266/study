@@ -43,9 +43,9 @@
 
 - 上面的 01~14 课功能**已经全部写进实验工程并通过 curl 联调**，可以当"标准答案"对照学习。
 - 补充教程：
-  - [03-redis-and-network.md](03-redis-and-network.md)：Redis 四种安装方式、profile 切换、
+  - [03-redis-and-network.md](16-redis-and-network.md)：Redis 四种安装方式、profile 切换、
     外网/Maven 代理、OSS 与微信接入——**只讲步骤，你自己装**；
-  - [04-功能清单与学习地图.md](04-功能清单与学习地图.md)：每个功能在哪个文件、对哪些接口、按什么顺序读代码。
+  - [04-功能清单与学习地图.md](17-功能清单与学习地图.md)：每个功能在哪个文件、对哪些接口、按什么顺序读代码。
 - 实验工程位置：`D:\study-demo\sky-take-out-lab`；课件参考工程：`D:\study-demo\projects\sky-take-out`。
 
 ## 本机环境说明

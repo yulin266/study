@@ -49,4 +49,4 @@ java -jar sky-server/target/sky-server-1.0.0.jar
 | 02 | 员工表、MyBatis、登录、JWT、全局异常 | [笔记](../../notes/05-sky-take-out/02-employee-login.md) | 已完成 |
 | 03 | 登录拦截器、ThreadLocal | — | 下一课 |
 
-完整路线见 [学习路线](../../notes/05-sky-take-out/00-roadmap.md)。
+完整路线见 [学习路线](15-roadmap.md)。

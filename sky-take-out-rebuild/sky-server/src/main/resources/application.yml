@@ -1,0 +1,23 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: sky-take-out-rebuild
+  datasource:
+    druid:
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      url: jdbc:mysql://localhost:3306/sky_take_out_rebuild?serverTimezone=Asia/Shanghai&useUnicode=true&characterEncoding=utf-8&zeroDateTimeBehavior=convertToNull&useSSL=false&allowPublicKeyRetrieval=true
+      username: root
+      password: ${DB_PASSWORD:123456}
+
+mybatis:
+  configuration:
+    # create_time -> createTime 自动映射，不写这行实体字段全对不上
+    map-underscore-to-camel-case: true
+    # 学习阶段必须开：控制台能看见真实执行的 SQL
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+logging:
+  level:
+    com.sky: info
