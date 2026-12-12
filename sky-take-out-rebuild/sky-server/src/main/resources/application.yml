@@ -21,3 +21,8 @@ mybatis:
 logging:
   level:
     com.sky: info
+sky:
+    jwt:
+      admin-secret-key: ${JWT_ADMIN_SECRET:sky-take-out-rebuild-admin-secret-2026}
+      admin-ttl: 7200000
+      admin-token-name: token

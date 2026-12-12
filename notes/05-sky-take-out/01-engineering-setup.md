@@ -55,13 +55,13 @@ mvn -B -N validate
 
 **如果第 4 步没弹提示，或三件事没出现**，按顺序试：
 
-| 现象 | 手怎么动 |
-| --- | --- |
-| `pom.xml` 还是 `</>` 图标 | 右键**根目录的 `pom.xml`** → 菜单里点 `Add as Maven Project` |
-| 右键 pom 没有这一项 | 右侧 **Maven 面板** → 左上角 **`+`** → 选中根 `pom.xml` → `OK` |
-| Maven 面板都没有 | `File → Settings → Plugins` → 搜 `Maven` → 勾上并 Enable → 重启 IDEA |
-| `java` 文件夹是灰的 | 右键 `java` → `Mark Directory as` → **`Sources Root`** |
-| 整个项目树只有一个根、没有三个模块 | 右键根 pom → `Add as Maven Project`，或在 Maven 面板点刷新图标 |
+| 现象                                | 手怎么动                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------ |
+| `pom.xml` 还是 `</>` 图标             | 右键**根目录的 `pom.xml`** → 菜单里点 `Add as Maven Project`                                   |
+| 右键 pom 没有这一项                      | 右侧 **Maven 面板** → 左上角 **`+`** → 选中根 `pom.xml` → `OK`                                 |
+| Maven 面板都没有                       | `File → Settings → Plugins` → 搜 `Maven` → 勾上并 Enable → 重启 IDEA                       |
+| `java` 文件夹是灰的                     | 右键 `java` → `Mark Directory as` → **`Sources Root`**                                 |
+| 整个项目树只有一个根、没有三个模块                 | 右键根 pom → `Add as Maven Project`，或在 Maven 面板点刷新图标                                    |
 | 右下角报 `Project JDK is not defined` | `File → Project Structure → Project` → `SDK` 选 **17 或 21** → `Language level` 选 `17` |
 
 > **一个自检信号**：右键 `java` 后如果只有 `Directory`、没有 `Package`，就一定是"没被标成源码根"。包只能在源码根下面建，这是 IDEA 的硬规则，不是菜单藏起来了。
@@ -80,12 +80,12 @@ mvn -B -N validate
 
 **必须看到这 4 处**：
 
-| 看哪 | 该长什么样 | 不在会怎样 |
-| --- | --- | --- |
-| `<parent>` 里 | `<artifactId>spring-boot-starter-parent</artifactId>`、`<version>2.7.3</version>` | 依赖版本全部要自己写，写漏就报 `version is missing` |
-| `<parent>` 里 | `<relativePath/>` 是**空标签** | 填了路径，Maven 会先去本地找父 pom，找不到才走远程，容易报 `Non-resolvable parent POM` |
-| 自己的坐标 | `<packaging>pom</packaging>` | 缺了就是普通 jar 工程，打不出聚合包，报 `did not assign a file to the build artifact` |
-| `<modules>` | 三行：`sky-common`、`sky-pojo`、`sky-server`，全小写带连字符 | 名字和目录名差一个字母就报 `Child module ... does not exist` |
+| 看哪           | 该长什么样                                                                            | 不在会怎样                                                                |
+| ------------ | -------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `<parent>` 里 | `<artifactId>spring-boot-starter-parent</artifactId>`、`<version>2.7.3</version>` | 依赖版本全部要自己写，写漏就报 `version is missing`                                 |
+| `<parent>` 里 | `<relativePath/>` 是**空标签**                                                       | 填了路径，Maven 会先去本地找父 pom，找不到才走远程，容易报 `Non-resolvable parent POM`       |
+| 自己的坐标        | `<packaging>pom</packaging>`                                                     | 缺了就是普通 jar 工程，打不出聚合包，报 `did not assign a file to the build artifact` |
+| `<modules>`  | 三行：`sky-common`、`sky-pojo`、`sky-server`，全小写带连字符                                  | 名字和目录名差一个字母就报 `Child module ... does not exist`                      |
 
 **顺手确认**：`<properties>` 里 `java.version` 是 `17`，`lombok` 是 `1.18.34`（低版本在 JDK 21 上会编译报错）。
 
