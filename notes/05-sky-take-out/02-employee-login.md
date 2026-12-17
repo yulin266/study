@@ -930,3 +930,30 @@ switch ($mid.Length % 4) { 2 { $mid += '==' } 3 { $mid += '=' } }
 
 现在 token 发出去就没人管了：任何人直接请求接口都能拿到数据。
 03 课写拦截器，校验请求头里的 token，并把 `empId` 放进 `ThreadLocal`，Service 层随时能拿到"当前登录的是谁"。
+
+我想说的有点多，
+首先第一点就是1. **MyBatis（M）—— 数据库层** 你写的 `EmployeeMapper`、`@Mapper`、`@Select` 注解，就是纯 MyBatis 的内容。 职责：和数据库交互，写 SQL、执行查询 / 增删改，和传统 SSM 里的 MyBatis 功能、用法完全一致。
+2. **Spring MVC（第二个 S）—— Web 控制层** 你写的 `EmployeeController`、`@PostMapping`、`@RequestBody`、`Result` 统一返回，就是 Spring MVC 的内容。 职责：接收前端 HTTP 请求、参数封装、调用业务层、返回响应，和传统 SSM 里的 Spring MVC 职责完全一样。
+3. **Spring（第一个 S）—— 容器管理层** 你代码里的 `@Service`、依赖注入（Controller 里注入 Service、Service 里注入 Mapper）、事务管理等，都是 Spring 的核心能力（IOC 控制反转、AOP 面向切面）。 职责：管理所有 Bean 对象的生命周期，负责各层之间的解耦和装配，是整个框架的 “容器底座”。
+再一个就是# `Result.success(employeeLoginVO)` 的执行步骤
+
+当代码执行到 `return Result.success(employeeLoginVO);` 时，内部按这个顺序跑：
+
+1. **调用静态方法** 调用 `Result` 类的静态方法 `success`，把你组装好的 `employeeLoginVO` 对象作为参数传进去。
+2. **创建空的 Result 对象** 方法内部 `new Result<>()`，在内存里生成一个新的 `Result` 对象，此时它的 `code、msg、data` 都是空的。
+3. **填充状态信息** 给 `code` 赋值 `1`（代表成功），给 `msg` 赋值 `"success"`。
+4. **核心：把业务数据装进 data** 执行 `result.data = data`，也就是把你传进来的 `employeeLoginVO` 对象，赋值给 `Result` 对象的 `data` 属性。 这一步就是你刚才问的「result.data = object」。
+5. **返回 Result 对象** 把填充好的 `Result` 对象，作为方法返回值返回。
+6. **Controller 方法结束**`login` 方法拿到这个 `Result` 对象，通过 `return` 把它返回给 Spring MVC 框架。
+
+
+Controller 方法 return 之后，Spring MVC 接手：
+
+1. 检测到返回值是 `Result` 对象，自动调用 JSON 序列化工具（Jackson）
+2. 把 `Result` 对象里的 `code、msg、data` 全部转成 JSON 字符串
+3. 通过 HTTP 响应，把 JSON 字符串返回给前端浏览器
+
+最终前端收到的就是你之前看到的结构：
+## 整体链路总览
+
+前端发送登录请求 → Controller 接收请求 → Service 执行业务校验 → Mapper 查询数据库 → 结果逐层回传 → Controller 生成 JWT → 封装结果返回前端
